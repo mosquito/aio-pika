@@ -19,11 +19,9 @@ async def main() -> None:
         ExchangeType.TOPIC,
     )
 
-    # Declaring queue
-    queue = await channel.declare_queue(
-        "task_queue",
-        durable=True,
-    )
+    # Declaring an exclusive queue with a server-generated name,
+    # so that each receiver only gets the messages for its own bindings
+    queue = await channel.declare_queue(exclusive=True)
 
     binding_keys = sys.argv[1:]
 
@@ -36,7 +34,7 @@ async def main() -> None:
 
     print(" [*] Waiting for messages. To exit press CTRL+C")
 
-    # Start listening the queue with name 'task_queue'
+    # Start listening the queue
     async with queue.iterator() as iterator:
         message: AbstractIncomingMessage
         async for message in iterator:
