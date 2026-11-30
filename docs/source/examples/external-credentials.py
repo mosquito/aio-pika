@@ -1,5 +1,4 @@
 import asyncio
-import ssl
 
 import aio_pika
 from aio_pika.abc import SSLOptions
@@ -8,14 +7,16 @@ from aio_pika.abc import SSLOptions
 async def main() -> None:
     connection = await aio_pika.connect_robust(
         host="127.0.0.1",
+        port=5671,
         login="",
         ssl=True,
         ssl_options=SSLOptions(
             cafile="cacert.pem",
             certfile="cert.pem",
             keyfile="key.pem",
-            no_verify_ssl=ssl.CERT_REQUIRED,
         ),
+        # Authenticate with the client certificate instead of PLAIN
+        auth="EXTERNAL",
         client_properties={"connection_name": "aio-pika external credentials"},
     )
 
