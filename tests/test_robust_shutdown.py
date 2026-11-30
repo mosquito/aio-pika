@@ -171,8 +171,7 @@ async def test_reconnection_task_stops_on_external_cancel_without_close(
 
     connection = RobustConnection(
         URL(
-            "amqp://guest:guest@localhost/"
-            "?reconnect_interval=0.05&fail_fast=0"
+            "amqp://guest:guest@localhost/?reconnect_interval=0.05&fail_fast=0"
         ),
         loop=asyncio.get_running_loop(),
     )
@@ -264,8 +263,7 @@ async def test_internal_cancelled_error_during_connect_still_retries(
 
     connection = RobustConnection(
         URL(
-            "amqp://guest:guest@localhost/"
-            "?reconnect_interval=0.01&fail_fast=0"
+            "amqp://guest:guest@localhost/?reconnect_interval=0.01&fail_fast=0"
         ),
         loop=asyncio.get_running_loop(),
     )
