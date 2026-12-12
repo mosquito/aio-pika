@@ -3,6 +3,7 @@ import logging
 import warnings
 from functools import partial
 from threading import Lock
+from unittest.mock import Mock
 
 import pytest
 
@@ -27,6 +28,44 @@ async def rpc_func2(*, foo, bar):
     assert not bar
 
     return {"foo": "bar2"}
+
+
+async def test_cancelled_rpc_ignores_reply_before_future_cleanup():
+    rpc = RPC(Mock())
+    future, correlation_id = rpc.create_future()
+    message = Mock(
+        spec=IncomingMessage,
+        correlation_id=correlation_id,
+        type="result",
+        body=rpc.serialize(42),
+    )
+
+    future.cancel()
+    # The done callback has not removed the cancelled future yet.
+    await rpc.on_result_message(message)
+    assert future.cancelled()
+    assert not rpc.futures
+
+
+@pytest.mark.parametrize("decode_error", [False, True])
+async def test_cancelled_rpc_while_decoding_reply(decode_error):
+    class SlowRPC(RPC):
+        async def deserialize_message(self, message):
+            await asyncio.sleep(0)
+            if decode_error:
+                raise ValueError("invalid reply")
+            return 42
+
+    rpc = SlowRPC(Mock())
+    future, correlation_id = rpc.create_future()
+    message = Mock(
+        spec=IncomingMessage, correlation_id=correlation_id, type="result"
+    )
+
+    rpc.loop.call_soon(future.cancel)
+    await rpc.on_result_message(message)
+    assert future.cancelled()
+    assert not rpc.futures
 
 
 class TestCase:
