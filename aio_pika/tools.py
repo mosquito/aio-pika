@@ -309,13 +309,9 @@ class OneShotCallback:
     def __repr__(self) -> str:
         return f"<{self.__class__.__name__}: cb={self.callback!r}>"
 
-    def wait(self) -> Awaitable[Any]:
-        try:
-            return self.finished.wait()
-        except asyncio.CancelledError:
-            if self.__task is not None:
-                self.__task.cancel()
-            raise
+    def wait(self) -> Awaitable[bool]:
+        """Wait for completion without cancelling the shared callback."""
+        return self.finished.wait()
 
     async def __task_inner(self, *args: Any, **kwargs: Any) -> None:
         async with self.__lock:
@@ -337,8 +333,15 @@ class OneShotCallback:
                     exc_info=True,
                 )
             finally:
-                self.loop.call_soon(self.finished.set)
-                del self.callback
+                self.__task_done()
+
+    def __task_done(
+        self,
+        _future: asyncio.Future[Any] | None = None,
+    ) -> None:
+        if hasattr(self, "callback"):
+            self.loop.call_soon(self.finished.set)
+            del self.callback
 
     def __call__(self, *args: Any, **kwargs: Any) -> Awaitable[Any]:
         if self.finished.is_set() or self.__task is not None:
@@ -347,6 +350,7 @@ class OneShotCallback:
         self.__task = self.loop.create_task(
             self.__task_inner(*args, **kwargs),
         )
+        self.__task.add_done_callback(self.__task_done)
         return self.__task
 
 

@@ -16,8 +16,6 @@ async def main() -> None:
             certfile="cert.pem",
             keyfile="key.pem",
         ),
-        # Authenticate with the client certificate instead of PLAIN
-        auth="EXTERNAL",
         client_properties={"connection_name": "aio-pika external credentials"},
     )
 
