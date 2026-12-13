@@ -80,14 +80,17 @@ from aiormq.exceptions import ChannelAccessRefused
 logger = logging.getLogger(__name__)
 publisher = await connection.channel()
 
+
 async def consume(message):
     try:
         async with message.process():
             await publisher.default_exchange.publish(
-                aio_pika.Message(b"reply"), routing_key="replies",
+                aio_pika.Message(b"reply"),
+                routing_key="replies",
             )
     except ChannelAccessRefused:
         logger.exception("Publishing denied; check exchange permissions")
+
 
 await queue.consume(consume)
 ```

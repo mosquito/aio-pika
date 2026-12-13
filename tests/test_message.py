@@ -191,4 +191,4 @@ def test_encode_expiration_rejects_unsupported_type():
     # passing e.g. a str expiration is rejected; the error used to
     # misleadingly say "timestamp"
     with pytest.raises(ValueError, match="Invalid expiration type"):
-        Message(body=b"x", expiration="100").properties
+        Message(body=b"x", expiration="100").properties  # type: ignore[arg-type]

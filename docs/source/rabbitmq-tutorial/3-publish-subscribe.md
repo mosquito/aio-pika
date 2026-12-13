@@ -103,7 +103,7 @@ Recall how we published a message before:
 ```python
 await channel.default_exchange.publish(
     Message(message_body),
-    routing_key='hello',
+    routing_key="hello",
 )
 ```
 

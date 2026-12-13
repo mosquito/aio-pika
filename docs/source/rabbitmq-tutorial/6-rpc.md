@@ -85,14 +85,11 @@ async def main():
     callback_queue = await channel.declare_queue(exclusive=True)
 
     await channel.default_exchange.publish(
-        Message(
-            request,
-            reply_to=callback_queue.name
-        ),
-        routing_key='rpc_queue'
+        Message(request, reply_to=callback_queue.name), routing_key="rpc_queue"
     )
 
     # ... and some code to read a response message from the callback_queue ...
+
 
 ...
 ```
