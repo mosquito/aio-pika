@@ -1,11 +1,22 @@
 import asyncio
 import logging
+import os
+import sys
+import textwrap
+from contextlib import suppress
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiormq.exceptions import ChannelInvalidStateError, ConnectionClosed
+from yarl import URL
 
-from aio_pika import RobustChannel, RobustQueue, connect_robust
+from aio_pika import (
+    Connection,
+    RobustChannel,
+    RobustConnection,
+    RobustQueue,
+    connect_robust,
+)
 
 
 @pytest.mark.parametrize("closed", [False, True])
@@ -147,3 +158,140 @@ async def test_connection_close_during_channel_reopen(
         release.set()
         await connection.close()
         await asyncio.gather(closing_channel, return_exceptions=True)
+
+
+async def test_reconnection_task_stops_on_external_cancel_without_close(
+    monkeypatch,
+):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked_connect(self, timeout=None):
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(Connection, "connect", blocked_connect)
+
+    connection = RobustConnection(
+        URL(
+            "amqp://guest:guest@localhost/?reconnect_interval=0.05&fail_fast=0"
+        ),
+        loop=asyncio.get_running_loop(),
+    )
+    connect_task = asyncio.create_task(connection.connect())
+    reconnection_task = None
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        reconnection_task = getattr(
+            connection, "_RobustConnection__reconnection_task"
+        )
+        assert reconnection_task is not None
+        reconnection_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.shield(reconnection_task), 1)
+    finally:
+        release.set()
+        if reconnection_task is not None and not reconnection_task.done():
+            reconnection_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await reconnection_task
+        connect_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await connect_task
+        await connection.close()
+
+
+async def test_asyncio_run_exits_when_cancelled_during_reconnect():
+    script = textwrap.dedent(
+        """
+        import asyncio
+        from yarl import URL
+        from aio_pika import Connection, RobustConnection
+
+        entered = None
+        release = None
+
+        async def blocked_connect(self, timeout=None):
+            assert entered is not None
+            assert release is not None
+            entered.set()
+            await release.wait()
+
+        Connection.connect = blocked_connect
+
+        async def main() -> None:
+            global entered, release
+            loop = asyncio.get_running_loop()
+            entered = asyncio.Event()
+            release = asyncio.Event()
+            connection = RobustConnection(
+                URL(
+                    "amqp://guest:guest@localhost/"
+                    "?reconnect_interval=0.05&fail_fast=0"
+                ),
+                loop=loop,
+            )
+            connect_task = asyncio.create_task(connection.connect())
+            await entered.wait()
+            current_task = asyncio.current_task()
+            assert current_task is not None
+            current_task.cancel()
+            await connect_task
+
+        try:
+            asyncio.run(main())
+        except asyncio.CancelledError:
+            raise SystemExit(0)
+        raise SystemExit("expected CancelledError")
+        """
+    )
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        script,
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), 5)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        pytest.fail("asyncio.run hung instead of exiting on cancellation")
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    assert proc.returncode == 0, (
+        f"subprocess exited with {proc.returncode}: "
+        f"stdout={stdout.decode()} stderr={stderr.decode()}"
+    )
+
+
+async def test_internal_cancelled_error_during_connect_still_retries(
+    monkeypatch,
+):
+    attempts = 0
+
+    async def flaky_connect(self, timeout=None):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise asyncio.CancelledError
+        self.connected.set()
+
+    monkeypatch.setattr(Connection, "connect", flaky_connect)
+
+    connection = RobustConnection(
+        URL(
+            "amqp://guest:guest@localhost/?reconnect_interval=0.01&fail_fast=0"
+        ),
+        loop=asyncio.get_running_loop(),
+    )
+    try:
+        await asyncio.wait_for(connection.connect(), 2)
+        assert attempts == 2
+        assert connection.connected.is_set()
+    finally:
+        await connection.close()
