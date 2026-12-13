@@ -31,6 +31,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+coveralls = [
+    { name = "coveralls" },
+]
 dev = [
     { name = "aiomisc" },
     { name = "aiomisc-pytest" },
@@ -64,7 +67,6 @@ test = [
     { name = "aiomisc" },
     { name = "aiomisc-pytest" },
     { name = "coverage" },
-    { name = "coveralls" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-rst" },
@@ -83,6 +85,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 asyncio = []
+coveralls = [{ name = "coveralls" }]
 dev = [
     { name = "aiomisc" },
     { name = "aiomisc-pytest" },
@@ -114,7 +117,6 @@ test = [
     { name = "aiomisc" },
     { name = "aiomisc-pytest" },
     { name = "coverage" },
-    { name = "coveralls" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-rst" },
