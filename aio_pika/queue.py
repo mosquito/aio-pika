@@ -35,7 +35,6 @@ from .log import get_logger
 from .message import IncomingMessage
 from .tools import (
     CallbackCollection,
-    create_task,
     ensure_awaitable,
     weak_method_callback,
 )
@@ -51,7 +50,7 @@ async def consumer(
     no_ack: bool,
 ) -> Any:
     message = IncomingMessage(msg, no_ack=no_ack)
-    return await create_task(callback, message)
+    return await callback(message)
 
 
 class Queue(AbstractQueue):
