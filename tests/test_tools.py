@@ -322,51 +322,74 @@ async def test_create_task_sync_callable(shadow):
         assert await create_task(callback, 41) == 42
 
 
-async def test_one_shot_wait_cancellation_cancels_callback():
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_one_shot_waiters_are_independent(timeout, create_task):
     started = asyncio.Event()
+    release = asyncio.Event()
+    completed = mock.Mock()
 
     async def callback():
         started.set()
-        await asyncio.Event().wait()
+        await release.wait()
+        completed()
 
     one_shot = OneShotCallback(callback)
     callback_task = asyncio.ensure_future(one_shot())
-    await started.wait()
-    waiter = asyncio.create_task(one_shot.wait())
+
+    async def wait(entered, delay=None):
+        async with asyncio.timeout(delay):
+            entered.set()
+            return await one_shot.wait()
+
+    first_entered = asyncio.Event()
+    second_entered = asyncio.Event()
+
     try:
-        await asyncio.sleep(0)
-        waiter.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await waiter
-        await asyncio.sleep(0)
-        assert callback_task.cancelled()
+        async with asyncio.timeout(5):
+            await started.wait()
+            second = create_task(wait(second_entered))
+            await second_entered.wait()
+            first = create_task(wait(first_entered, 0 if timeout else None))
+            await first_entered.wait()
+
+            if timeout:
+                with pytest.raises(TimeoutError):
+                    await first
+            else:
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+
+            assert not second.done()
+            assert not callback_task.done()
+            release.set()
+            assert await second is True
+            completed.assert_called_once_with()
     finally:
-        waiter.cancel()
-        callback_task.cancel()
-        await asyncio.gather(waiter, callback_task, return_exceptions=True)
+        release.set()
+        await asyncio.gather(callback_task, return_exceptions=True)
 
 
 async def test_one_shot_wait_returns_completion_result():
-    async def callback():
-        pass
-
-    one_shot = OneShotCallback(callback)
-    await one_shot()
-    assert await one_shot.wait() is True
+    one_shot = OneShotCallback(mock.AsyncMock())
+    with mock.patch.object(
+        one_shot.finished,
+        "set",
+        wraps=one_shot.finished.set,
+    ) as finish:
+        await one_shot()
+        assert await asyncio.wait_for(one_shot.wait(), 1) is True
+        finish.assert_called_once_with()
 
 
 async def test_one_shot_cancelled_before_start_still_finishes():
-    async def callback():
-        await asyncio.Event().wait()
-
+    callback = mock.AsyncMock()
     one_shot = OneShotCallback(callback)
-    waiter = asyncio.create_task(one_shot.wait())
-    await asyncio.sleep(0)
-    waiter.cancel()
-    callback_task = asyncio.ensure_future(one_shot())
-    await asyncio.gather(waiter, callback_task, return_exceptions=True)
-    await asyncio.sleep(0)
+    task = asyncio.ensure_future(one_shot())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
-    assert callback_task.cancelled()
-    assert one_shot.finished.is_set()
+    assert await asyncio.wait_for(one_shot.wait(), 1) is True
+    callback.assert_not_called()
     assert not hasattr(one_shot, "callback")
