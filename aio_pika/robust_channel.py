@@ -95,7 +95,23 @@ class RobustChannel(Channel, AbstractRobustChannel):
     async def ready(self) -> None:
         self.__check_connection()
         await self._connection.ready()
-        await self.__restored.wait()
+        if self.__restored.is_set():
+            return
+
+        restored = asyncio.create_task(self.__restored.wait())
+        closed = asyncio.ensure_future(self._connection.closed())
+        try:
+            await asyncio.wait(
+                (restored, closed),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if self._connection.is_closed:
+                raise ChannelInvalidStateError("Connection is closed")
+        finally:
+            closed.cancel()
+            if not restored.done():
+                restored.cancel()
+                await asyncio.gather(restored, return_exceptions=True)
 
     async def get_underlay_channel(self) -> aiormq.abc.AbstractChannel:
         self.__check_connection()
