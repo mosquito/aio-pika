@@ -243,6 +243,11 @@ class RobustConnection(Connection, AbstractRobustConnection):
             )
 
         await self.__wait_or_closed(self.__fail_fast_future)
+        await self.ready()
+
+    async def ready(self) -> None:
+        if self.is_closed:
+            raise RuntimeError(f"{self!r} connection closed")
         if self.connected.is_set():
             return
 

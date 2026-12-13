@@ -1159,6 +1159,80 @@ async def test_consumer_resumes_after_connection_close(
             await queue.delete()
 
 
+@pytest.mark.parametrize("close", [True, False])
+@aiomisc.timeout(20)
+async def test_ready_during_reconnect(
+    connection, create_task, proxy: TCPProxy, close
+):
+    handshake = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hold_server_frames(data):
+        handshake.set()
+        await release.wait()
+        return data
+
+    channel = await connection.channel()
+    proxy.set_content_processors(None, hold_server_frames)
+    try:
+        await proxy.disconnect_all()
+        await handshake.wait()
+        assert not connection.connected.is_set()
+
+        ready = channel.ready
+        waiting = asyncio.Event()
+
+        async def observe_ready():
+            waiting.set()
+            await ready()
+
+        with patch.object(channel, "ready", observe_ready):
+            tasks = [
+                create_task(connection.ready()),
+                create_task(ready()),
+                create_task(channel.declare_queue(exclusive=True)),
+            ]
+            await waiting.wait()
+        assert all(not task.done() for task in tasks)
+
+        if close:
+            await connection.close()
+        else:
+            release.set()
+
+        _, pending = await asyncio.wait(tasks, timeout=5)
+        assert not pending
+        if close:
+            for task in tasks:
+                with pytest.raises(
+                    RuntimeError,
+                    match="connection closed",
+                ):
+                    await task
+        else:
+            _, _, queue = await asyncio.gather(*tasks)
+            assert queue.name
+    finally:
+        release.set()
+        proxy.set_content_processors(None, None)
+
+
+async def test_close_while_waiting_for_channel_restore(
+    connection,
+    create_task,
+):
+    channel = await connection.channel()
+    await channel.close()
+    task = create_task(channel.ready())
+    await asyncio.sleep(0)
+    assert not task.done()
+    await connection.close()
+    done, _ = await asyncio.wait({task}, timeout=1)
+    assert task in done
+    with pytest.raises(aiormq.exceptions.ChannelInvalidStateError):
+        await task
+
+
 @pytest.mark.parametrize("fail_fast", [True, False])
 async def test_pending_connect_fails_on_close(fail_fast, create_task):
     """Verify that close() unblocks connect() during the first attempt.
