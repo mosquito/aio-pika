@@ -59,9 +59,6 @@ async def test_closed_channels_release_connection_observers(create_connection):
             async with connection.channel():
                 pass
 
-        # Cancelling an aiormq observer schedules its removal from the
-        # source future on the next loop turn.
-        await asyncio.sleep(0)
         assert len(closing._callbacks or ()) == callbacks_before
         assert not connection.is_closed
 

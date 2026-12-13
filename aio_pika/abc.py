@@ -593,24 +593,23 @@ class UnderlayChannel:
         await connection.ready()
         connection_closing = connection.closing
 
-        async def on_close(closing: asyncio.Future) -> Any:
-            try:
-                return await close_callback(closing)
-            finally:
-                # aiormq 7 returns a new observer on each access. Cancel
-                # this observer, not the connection's closure future.
-                connection_closing.remove_done_callback(on_close_callback)
-                connection_closing.cancel()
+        on_close_callback = OneShotCallback(close_callback)
 
-        on_close_callback = OneShotCallback(on_close)
+        def release_observer(_: asyncio.Future | None = None) -> None:
+            connection_closing.remove_done_callback(on_close_callback)
+            connection_closing.cancel()
+
         connection_closing.add_done_callback(on_close_callback)
         try:
             channel = await connection.channel(**kwargs)
         except BaseException:
-            connection_closing.remove_done_callback(on_close_callback)
-            connection_closing.cancel()
+            release_observer()
             raise
-        channel.closing.add_done_callback(on_close_callback)
+
+        # Release the observer even if the callback task never starts.
+        channel_closing = channel.closing
+        channel_closing.add_done_callback(release_observer)
+        channel_closing.add_done_callback(on_close_callback)
 
         return cls(
             channel=channel,
@@ -621,8 +620,6 @@ class UnderlayChannel:
         if self.close_callback.finished.is_set():
             return
 
-        # The callback releases its connection observer even when the
-        # channel closes from the broker side, without an explicit close.
         await self.channel.close(exc)
         await self.close_callback.wait()
 

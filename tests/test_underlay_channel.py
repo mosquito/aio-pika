@@ -7,6 +7,7 @@ from aiormq.abc import AbstractConnection
 from aiormq.base import Base
 
 from aio_pika.abc import UnderlayChannel
+from aio_pika.tools import OneShotCallback
 
 
 class ClosingResource(Base):
@@ -64,6 +65,34 @@ async def test_channel_close_releases_connection_observer(close_from_broker):
     callback.assert_awaited_once()
 
 
+async def test_cancel_before_callback_start_releases_observer(monkeypatch):
+    connection = ClosingResource()
+    channel = ClosingResource()
+    connection.channel.return_value = channel
+    callback = AsyncMock()
+    await UnderlayChannel.create(cast(AbstractConnection, connection), callback)
+
+    scheduled = asyncio.get_running_loop().create_future()
+    call = OneShotCallback.__call__
+
+    def cancel_on_start(self, closing):
+        task = call(self, closing)
+        assert isinstance(task, asyncio.Task)
+        task.cancel()
+        scheduled.set_result(task)
+
+    monkeypatch.setattr(OneShotCallback, "__call__", cancel_on_start)
+    await channel.close()
+    task = await asyncio.wait_for(scheduled, 1)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    callback.assert_not_called()
+    assert connection.observers[0].cancelled()
+    assert not connection.is_closed
+    await connection.close()
+
+
 @pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
 async def test_failed_channel_open_releases_connection_observer(error_type):
     connection = ClosingResource()
@@ -79,7 +108,8 @@ async def test_failed_channel_open_releases_connection_observer(error_type):
     observer = connection.observers[0]
     assert observer.cancelled()
     assert not connection.is_closed
+    released = asyncio.Event()
+    observer.add_done_callback(lambda _: released.set())
     await connection.close()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    await asyncio.wait_for(released.wait(), 1)
     callback.assert_not_awaited()
