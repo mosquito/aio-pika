@@ -4,6 +4,7 @@ import pytest
 
 from aio_pika.abc import AbstractChannel, AbstractQueue
 from aio_pika.patterns import RPC, JsonRPC
+from aio_pika.tools import CallbackCollection
 
 
 class DefaultLoggingRPC(RPC):
@@ -57,3 +58,25 @@ async def test_create_handles_host_exceptions(
         )
     finally:
         await rpc.close()
+
+
+async def test_close_removes_only_own_channel_callbacks():
+    """Closing one RPC should not leave stale handlers on a shared channel."""
+    channel = create_autospec(AbstractChannel, instance=True)
+    channel.close_callbacks = CallbackCollection(channel)
+    channel.return_callbacks = CallbackCollection(channel)
+    queues = [create_autospec(AbstractQueue, instance=True) for _ in range(2)]
+    for index, queue in enumerate(queues):
+        queue.name = f"rpc-results-{index}"
+    channel.declare_queue.side_effect = queues
+
+    first = await RPC.create(channel)
+    second = await RPC.create(channel)
+    await first.close()
+
+    assert set(channel.close_callbacks) == {second.on_close}
+    assert set(channel.return_callbacks) == {second.on_message_returned}
+
+    await second.close()
+    assert not channel.close_callbacks
+    assert not channel.return_callbacks
