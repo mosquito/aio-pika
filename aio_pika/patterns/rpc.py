@@ -135,6 +135,7 @@ class RPC(Base):
         )
 
     async def close(self) -> None:
+        """Remove this RPC's result queue and detach its channel callbacks."""
         if not hasattr(self, "result_queue"):
             log.warning("RPC already closed")
             return
@@ -159,6 +160,8 @@ class RPC(Base):
 
         log.debug("Deleting %r", self.result_queue)
         await self.result_queue.delete()
+        self.channel.close_callbacks.discard(self.on_close)
+        self.channel.return_callbacks.discard(self.on_message_returned)
         del self.result_queue
         del self.dlx_exchange
 
