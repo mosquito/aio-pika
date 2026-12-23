@@ -1,5 +1,6 @@
 import asyncio
 import warnings
+from copy import copy
 from typing import Any, Dict, Tuple, Union
 
 import aiormq
@@ -15,6 +16,7 @@ from .abc import (
 )
 from .exchange import Exchange, ExchangeType
 from .log import get_logger
+from .tools import _arguments_key
 
 
 log = get_logger(__name__)
@@ -23,7 +25,10 @@ log = get_logger(__name__)
 class RobustExchange(Exchange, AbstractRobustExchange):
     """Exchange abstraction"""
 
-    _bindings: Dict[Tuple[Union[AbstractExchange, str], str], Dict[str, Any]]
+    _bindings: Dict[
+        Tuple[Union[AbstractExchange, str], str, str],
+        Dict[str, Any],
+    ]
 
     def __init__(
         self,
@@ -66,7 +71,7 @@ class RobustExchange(Exchange, AbstractRobustExchange):
 
                 await self.declare()
 
-                for (exchange, routing_key), kwargs in tuple(
+                for (exchange, routing_key, _), kwargs in tuple(
                     self._bindings.items()
                 ):
                     await self.bind(exchange, routing_key, **kwargs)
@@ -90,9 +95,8 @@ class RobustExchange(Exchange, AbstractRobustExchange):
         )
 
         if robust:
-            self._bindings[(exchange, routing_key)] = dict(
-                arguments=arguments,
-            )
+            key = (exchange, routing_key, _arguments_key(arguments))
+            self._bindings[key] = dict(arguments=copy(arguments))
 
         return result
 
@@ -110,12 +114,15 @@ class RobustExchange(Exchange, AbstractRobustExchange):
             timeout=timeout,
         )
         exchange_name = get_exchange_name(exchange)
-        for bound_exchange, bound_key in tuple(self._bindings):
+        arguments_key = _arguments_key(arguments)
+        for key in tuple(self._bindings):
+            bound_exchange, bound_key, bound_arguments = key
             if (
                 get_exchange_name(bound_exchange) == exchange_name
                 and bound_key == routing_key
+                and bound_arguments == arguments_key
             ):
-                self._bindings.pop((bound_exchange, bound_key), None)
+                self._bindings.pop(key, None)
         return result
 
 
