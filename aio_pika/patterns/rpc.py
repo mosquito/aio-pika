@@ -500,7 +500,7 @@ class RPC(Base):
             Function already registered in this :class:`RPC` instance
             or method_name already used.
         """
-        arguments = kwargs.pop("arguments", {})
+        arguments = dict(kwargs.pop("arguments", None) or {})
         arguments.update({"x-dead-letter-exchange": self.DLX_NAME})
 
         handler = ensure_awaitable(func)

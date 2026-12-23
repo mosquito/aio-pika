@@ -133,3 +133,19 @@ async def test_register_unhashable_callable():
     await rpc.register("method", UnhashableCallable())
     assert list(rpc.routes) == ["method"]
     await rpc.close()
+
+
+@pytest.mark.parametrize("arguments", [None, {"x-max-length": 1}])
+async def test_register_copies_queue_arguments(arguments):
+    rpc = await create_rpc()
+    passed = None if arguments is None else dict(arguments)
+
+    await rpc.register("method", AsyncCallable(), arguments=passed)
+
+    assert passed == arguments
+    declared = rpc.channel.declare_queue.await_args.kwargs["arguments"]
+    assert declared == {
+        **(arguments or {}),
+        "x-dead-letter-exchange": "rpc.dlx",
+    }
+    await rpc.close()
