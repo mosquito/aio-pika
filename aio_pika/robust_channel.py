@@ -189,7 +189,7 @@ class RobustChannel(Channel, AbstractRobustChannel):
         if not hasattr(self, "default_exchange"):
             await super()._on_open()
 
-        exchanges = self._exchanges.values()
+        exchanges = tuple(self._exchanges.values())
         queues = tuple(chain(*self._queues.values()))
         channel = await self.get_underlay_channel()
         channel.on_consumer_cancel_callbacks.add(self._on_consumer_cancel)
@@ -199,6 +199,11 @@ class RobustChannel(Channel, AbstractRobustChannel):
             prefetch_size=self._prefetch_size,
             global_=self._global_qos,
         )
+
+        # A binding needs its source, so declare all exchanges first
+        for exchange in exchanges:
+            if exchange.name:
+                await exchange.declare()
 
         for exchange in exchanges:
             await exchange.restore()
