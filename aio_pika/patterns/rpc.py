@@ -500,10 +500,15 @@ class RPC(Base):
             Function already registered in this :class:`RPC` instance
             or method_name already used.
         """
-        arguments = kwargs.pop("arguments", {})
+        arguments = dict(kwargs.pop("arguments", None) or {})
         arguments.update({"x-dead-letter-exchange": self.DLX_NAME})
 
-        func = ensure_awaitable(func)
+        handler = ensure_awaitable(func)
+        try:
+            # unregister() cannot look up an unhashable callable
+            hash(func)
+        except TypeError:
+            func = handler
 
         kwargs["arguments"] = arguments
 
@@ -529,7 +534,7 @@ class RPC(Base):
             partial(self.on_call_message, method_name),
         )
 
-        self.routes[routing_key] = func
+        self.routes[routing_key] = handler
         self.queues[func] = queue
 
     async def unregister(self, func: CallbackType) -> None:
