@@ -80,3 +80,56 @@ async def test_close_removes_only_own_channel_callbacks():
     await second.close()
     assert not channel.close_callbacks
     assert not channel.return_callbacks
+
+
+async def create_rpc():
+    channel = create_autospec(AbstractChannel, instance=True)
+    channel.close_callbacks = MagicMock()
+    channel.return_callbacks = MagicMock()
+
+    def declare_queue(name=None, **kwargs):
+        queue = create_autospec(AbstractQueue, instance=True)
+        queue.name = name or "rpc-results"
+        queue.consume.return_value = f"consumer-{queue.name}"
+        return queue
+
+    channel.declare_queue.side_effect = declare_queue
+    return await RPC.create(channel)
+
+
+def sync_method():
+    pass
+
+
+class AsyncCallable:
+    async def __call__(self):
+        pass
+
+
+class UnhashableCallable(AsyncCallable):
+    __hash__ = None  # type: ignore[assignment]
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+@pytest.mark.parametrize("func", [sync_method, AsyncCallable()])
+async def test_unregister_wrapped_callable(func):
+    rpc = await create_rpc()
+    await rpc.register("method", func)
+    queue = rpc.queues[func]
+
+    with pytest.raises(RuntimeError, match="already registered"):
+        await rpc.register("other", func)
+
+    await rpc.unregister(func)
+    queue.cancel.assert_awaited_once_with("consumer-method")
+    assert not rpc.routes
+    assert not rpc.queues
+    assert not rpc.consumer_tags
+    await rpc.close()
+
+
+async def test_register_unhashable_callable():
+    rpc = await create_rpc()
+    await rpc.register("method", UnhashableCallable())
+    assert list(rpc.routes) == ["method"]
+    await rpc.close()
