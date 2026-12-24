@@ -2166,3 +2166,30 @@ async def test_consumer_callback_error_is_reported_once(channel, caplog):
     await channel.close()
 
     assert [r.exc_info[1] for r in caplog.records if r.exc_info] == [error]
+
+
+async def test_async_callback_errors_are_logged(connection, caplog):
+    channel = await connection.channel()
+    returned = asyncio.Event()
+
+    async def on_return(channel, message) -> None:
+        returned.set()
+        raise RuntimeError("return callback failed")
+
+    async def on_close(channel, exc) -> None:
+        raise RuntimeError("close callback failed")
+
+    channel.return_callbacks.add(on_return)
+    channel.close_callbacks.add(on_close)
+
+    with caplog.at_level(logging.ERROR, logger="aio_pika.tools"):
+        await channel.default_exchange.publish(
+            Message(b"unroutable"), get_random_name("missing", "queue")
+        )
+        await asyncio.wait_for(returned.wait(), 5)
+        await channel.close()
+
+    assert [record.getMessage() for record in caplog.records] == [
+        f"Callback {on_return!r} error: RuntimeError: return callback failed",
+        f"Callback {on_close!r} error: RuntimeError: close callback failed",
+    ]

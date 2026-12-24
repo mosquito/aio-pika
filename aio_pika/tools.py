@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import warnings
-from functools import wraps
+from functools import partial, wraps
 from itertools import chain
 from threading import Lock
 from typing import (
@@ -96,6 +96,29 @@ class CallbackType(Protocol[_Sender, _Params, _Return]):
         *args: _Params.args,
         **kwargs: _Params.kwargs,
     ) -> Union[_Return, Awaitable[_Return]]: ...
+
+
+def _log_callback_error(callback: Any, exc: BaseException) -> None:
+    log.error(
+        "Callback %r error: %s: %s",
+        callback,
+        type(exc).__name__,
+        exc,
+    )
+    log.debug(
+        "Full traceback for callback %r error",
+        callback,
+        exc_info=exc,
+    )
+
+
+def _log_failed_callback(callback: Any, future: asyncio.Future) -> None:
+    if future.cancelled():
+        return
+
+    exc = future.exception()
+    if exc is not None:
+        _log_callback_error(callback, exc)
 
 
 class StubAwaitable:
@@ -273,19 +296,11 @@ class CallbackCollection(
                 else:
                     result = cb(sender, *args, **kwargs)
                 if inspect.isawaitable(result):
-                    futures.append(asyncio.ensure_future(result))
+                    future = asyncio.ensure_future(result)
+                    future.add_done_callback(partial(_log_failed_callback, cb))
+                    futures.append(future)
             except Exception as exc:
-                log.error(
-                    "Callback %r error: %s: %s",
-                    cb,
-                    type(exc).__name__,
-                    exc,
-                )
-                log.debug(
-                    "Full traceback for callback %r error",
-                    cb,
-                    exc_info=True,
-                )
+                _log_callback_error(cb, exc)
 
         if not futures:
             return STUB_AWAITABLE

@@ -203,6 +203,71 @@ class TestCase:
 
         assert [c.counter for c in callables] == [1] * 100
 
+    async def test_callback_errors_are_logged(self, collection, caplog):
+        calls: List[str] = []
+
+        def sync_callback(sender):
+            raise ValueError("sync callback failed")
+
+        async def async_callback(sender):
+            await asyncio.sleep(0)
+            raise ValueError("async callback failed")
+
+        async def good_callback(sender):
+            await asyncio.sleep(0)
+            calls.append("good")
+
+        collection.add(sync_callback)
+        collection.add(async_callback)
+        collection.add(good_callback)
+
+        with caplog.at_level(logging.ERROR, logger="aio_pika.tools"):
+            await collection()
+
+        assert calls == ["good"]
+        messages = sorted(record.getMessage() for record in caplog.records)
+        assert messages == sorted(
+            f"Callback {callback!r} error: ValueError: {text}"
+            for callback, text in (
+                (sync_callback, "sync callback failed"),
+                (async_callback, "async callback failed"),
+            )
+        )
+
+    async def test_nested_callback_error_is_logged_once(
+        self, collection, instance, caplog
+    ):
+        async def callback(sender):
+            raise ValueError("nested callback failed")
+
+        nested: CallbackCollection[Any, ...] = CallbackCollection(instance)
+        nested.add(callback)
+        collection.add(nested)
+
+        with caplog.at_level(logging.ERROR, logger="aio_pika.tools"):
+            await collection()
+
+        assert [record.getMessage() for record in caplog.records] == [
+            f"Callback {callback!r} error: ValueError: nested callback failed"
+        ]
+
+    async def test_cancelled_callback_is_not_logged(self, collection, caplog):
+        started = asyncio.Event()
+
+        async def callback(sender):
+            started.set()
+            await asyncio.Event().wait()
+
+        collection.add(callback)
+
+        with caplog.at_level(logging.DEBUG, logger="aio_pika.tools"):
+            waiter = asyncio.ensure_future(collection())
+            await started.wait()
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+
+        assert not caplog.records
+
 
 class TestEnsureAwaitable:
     async def test_non_coroutine(self):
