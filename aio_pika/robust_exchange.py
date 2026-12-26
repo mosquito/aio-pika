@@ -96,6 +96,21 @@ class RobustExchange(Exchange, AbstractRobustExchange):
 
         return result
 
+    async def delete(
+        self,
+        if_unused: bool = False,
+        timeout: TimeoutType = None,
+    ) -> aiormq.spec.Exchange.DeleteOk:
+        log.info("Deleting %r", self)
+        # Through the channel, so it also stops restoring this exchange.
+        result = await self.channel.exchange_delete(
+            self.name,
+            if_unused=if_unused,
+            timeout=timeout,
+        )
+        del self.channel
+        return result
+
     async def unbind(
         self,
         exchange: ExchangeParamType,
