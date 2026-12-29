@@ -110,7 +110,6 @@ class RobustQueue(Queue, AbstractRobustQueue):
         if_empty: bool = True,
         timeout: TimeoutType = None,
     ) -> aiormq.spec.Queue.DeleteOk:
-        self._consumers.clear()
         return await self.channel.queue_delete(
             self.name,
             if_unused=if_unused,
