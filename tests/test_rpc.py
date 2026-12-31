@@ -68,6 +68,30 @@ async def test_cancelled_rpc_while_decoding_reply(decode_error):
     assert not rpc.futures
 
 
+async def test_cancelled_reply_handler_cancels_pending_rpc():
+    """Cancelling the decoder must also wake the caller awaiting its reply."""
+    decoding = asyncio.Event()
+
+    class SlowRPC(RPC):
+        async def deserialize_message(self, message):
+            decoding.set()
+            await asyncio.Future()
+
+    rpc = SlowRPC(Mock())
+    future, correlation_id = rpc.create_future()
+    message = Mock(
+        spec=IncomingMessage, correlation_id=correlation_id, type="result"
+    )
+
+    handler = asyncio.create_task(rpc.on_result_message(message))
+    await asyncio.wait_for(decoding.wait(), timeout=2)
+    handler.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await handler
+    assert future.cancelled()
+    assert not rpc.futures
+
+
 class TestCase:
     async def test_unserializable_call_removes_future(
         self,
