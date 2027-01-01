@@ -154,8 +154,12 @@ class Pool(Generic[T]):
             self._remove_item(item)
 
     async def close(self) -> None:
+        """Close the pool and release references to its items."""
         async with self.__lock:
             self.__closed = True
+            while self._has_released:
+                self.__items.get_nowait()
+
             # Each waiting acquisition forwards the wakeup to the next one.
             self.__items.put_nowait(None)
             tasks = []
@@ -165,6 +169,7 @@ class Pool(Generic[T]):
 
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
+            self.__item_set.clear()
 
     async def __aenter__(self) -> "Pool":
         return self

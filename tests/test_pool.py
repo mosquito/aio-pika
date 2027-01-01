@@ -1,4 +1,6 @@
 import asyncio
+import gc
+import weakref
 from collections import Counter
 
 import pytest
@@ -417,3 +419,22 @@ async def test_remove_and_discard_missing_and_closed():
         pool.remove(unknown)
     with pytest.raises(PoolInvalidStateError):
         pool.discard(unknown)
+
+
+async def test_closed_pool_releases_returned_items():
+    """Keeping the closed pool alive must not keep its items alive."""
+    instances: weakref.WeakSet[TestInstanceBase.Instance] = weakref.WeakSet()
+
+    async def create_instance():
+        instance = TestInstanceBase.Instance()
+        instances.add(instance)
+        return instance
+
+    pool: Pool = Pool(create_instance)
+    async with pool.acquire():
+        assert len(instances) == 1
+
+    await pool.close()
+    gc.collect()
+    assert pool.is_closed
+    assert not instances
