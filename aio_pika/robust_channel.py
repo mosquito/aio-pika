@@ -189,7 +189,7 @@ class RobustChannel(Channel, AbstractRobustChannel):
         if not hasattr(self, "default_exchange"):
             await super()._on_open()
 
-        exchanges = self._exchanges.values()
+        exchanges = tuple(self._exchanges.values())
         queues = tuple(chain(*self._queues.values()))
         channel = await self.get_underlay_channel()
         channel.on_consumer_cancel_callbacks.add(self._on_consumer_cancel)
@@ -199,6 +199,11 @@ class RobustChannel(Channel, AbstractRobustChannel):
             prefetch_size=self._prefetch_size,
             global_=self._global_qos,
         )
+
+        # A binding needs its source, so declare all exchanges first
+        for exchange in exchanges:
+            if exchange.name:
+                await exchange.declare()
 
         for exchange in exchanges:
             await exchange.restore()
@@ -469,17 +474,26 @@ class RobustChannel(Channel, AbstractRobustChannel):
         nowait: bool = False,
     ) -> aiormq.spec.Queue.DeleteOk | None:
         await self.ready()
+        # Forget the queue before the request is sent, otherwise the
+        # Basic.Cancel for its consumers would start a recovery
         queues = self._queues.pop(queue_name, set())
+        consumers = [(queue, dict(queue._consumers)) for queue in queues]
         for queue in queues:
             queue._consumers.clear()
-        result = await super().queue_delete(
-            queue_name=queue_name,
-            timeout=timeout,
-            if_unused=if_unused,
-            if_empty=if_empty,
-            nowait=nowait,
-        )
-        return result
+        try:
+            return await super().queue_delete(
+                queue_name=queue_name,
+                timeout=timeout,
+                if_unused=if_unused,
+                if_empty=if_empty,
+                nowait=nowait,
+            )
+        except aiormq.exceptions.ChannelClosed:
+            # The broker refused, so the queue and its consumers still exist
+            for queue, queue_consumers in consumers:
+                queue._consumers.update(queue_consumers)
+                self._queues[queue_name].add(queue)
+            raise
 
 
 __all__ = ("RobustChannel",)

@@ -1,6 +1,7 @@
 import asyncio
 import uuid
 import warnings
+from copy import copy
 from typing import (
     Literal,
     overload,
@@ -31,6 +32,7 @@ from .abc import (
 from .exchange import ExchangeParamType
 from .log import get_logger
 from .queue import Queue, QueueIterator
+from .tools import _arguments_key
 
 
 log = get_logger(__name__)
@@ -40,7 +42,10 @@ class RobustQueue(Queue, AbstractRobustQueue):
     __slots__ = ("_consumers", "_bindings")
 
     _consumers: Dict[ConsumerTag, Dict[str, Any]]
-    _bindings: Dict[Tuple[Union[AbstractExchange, str], str], Dict[str, Any]]
+    _bindings: Dict[
+        Tuple[Union[AbstractExchange, str], str, str],
+        Dict[str, Any],
+    ]
 
     def __init__(
         self,
@@ -78,11 +83,16 @@ class RobustQueue(Queue, AbstractRobustQueue):
         bindings = tuple(self._bindings.items())
         consumers = tuple(self._consumers.items())
 
-        for (exchange, routing_key), kwargs in bindings:
+        for (exchange, routing_key, _), kwargs in bindings:
             await self.bind(exchange, routing_key, **kwargs)
 
         for consumer_tag, kwargs in consumers:
-            await self.consume(consumer_tag=consumer_tag, **kwargs)
+            # A previous await may have let cancel() remove or replace
+            # this consumer. Don't write it back if cancelled mid-RPC either.
+            if self._consumers.get(consumer_tag) is kwargs:
+                await self.consume(
+                    consumer_tag=consumer_tag, robust=False, **kwargs
+                )
 
     async def _probe(self, channel: aiormq.abc.AbstractChannel) -> None:
         await channel.queue_declare(
@@ -94,7 +104,7 @@ class RobustQueue(Queue, AbstractRobustQueue):
             passive=self.passive,
             timeout=5,
         )
-        for (exchange, routing_key), kwargs in tuple(self._bindings.items()):
+        for (exchange, routing_key, _), kwargs in tuple(self._bindings.items()):
             await channel.queue_bind(
                 queue=self.name,
                 exchange=get_exchange_name(exchange),
@@ -110,7 +120,6 @@ class RobustQueue(Queue, AbstractRobustQueue):
         if_empty: bool = True,
         timeout: TimeoutType = None,
     ) -> aiormq.spec.Queue.DeleteOk:
-        self._consumers.clear()
         return await self.channel.queue_delete(
             self.name,
             if_unused=if_unused,
@@ -138,9 +147,8 @@ class RobustQueue(Queue, AbstractRobustQueue):
         )
 
         if robust:
-            self._bindings[(exchange, routing_key)] = dict(
-                arguments=arguments,
-            )
+            key = (exchange, routing_key, _arguments_key(arguments))
+            self._bindings[key] = dict(arguments=copy(arguments))
 
         return result
 
@@ -161,12 +169,15 @@ class RobustQueue(Queue, AbstractRobustQueue):
             timeout,
         )
         exchange_name = get_exchange_name(exchange)
-        for bound_exchange, bound_key in tuple(self._bindings):
+        arguments_key = _arguments_key(arguments)
+        for key in tuple(self._bindings):
+            bound_exchange, bound_key, bound_arguments = key
             if (
                 get_exchange_name(bound_exchange) == exchange_name
                 and bound_key == routing_key
+                and bound_arguments == arguments_key
             ):
-                self._bindings.pop((bound_exchange, bound_key), None)
+                self._bindings.pop(key, None)
 
         return result
 
@@ -251,7 +262,7 @@ class RobustQueueIterator(QueueIterator):
         super().__init__(queue, **kwargs)
 
         # Remove close callback to survive reconnection
-        self._amqp_queue.close_callbacks.discard(self._set_closed)
+        self._amqp_queue.close_callbacks.discard(self._queue_closed_callback)
 
         # But listen to connection close to stop iteration when
         # connection is intentionally closed

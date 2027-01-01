@@ -538,7 +538,7 @@ class QueueIterator(AbstractQueueIterator):
         consumer_tag = self._consumer_tag
         del self._consumer_tag
 
-        self._amqp_queue.close_callbacks.discard(self._on_close)
+        self._amqp_queue.close_callbacks.discard(self._queue_close_callback)
         await self._amqp_queue.cancel(consumer_tag)
 
         log.debug("Queue iterator %r closed", self)
@@ -607,8 +607,19 @@ class QueueIterator(AbstractQueueIterator):
         )
         self._closed.add_done_callback(self._propagate_closed)
 
-        self._amqp_queue.close_callbacks.add(self._on_close, weak=True)
-        self._amqp_queue.close_callbacks.add(self._set_closed, weak=True)
+        # A temporary bound method disappears from a WeakSet immediately.
+        # Keep the wrappers alive for as long as this iterator exists, without
+        # retaining the iterator in the queue or introducing a reference cycle.
+        self._queue_close_callback = weak_method_callback(self._on_close)
+        self._queue_closed_callback = weak_method_callback(self._set_closed)
+        self._amqp_queue.close_callbacks.add(
+            self._queue_close_callback,
+            weak=True,
+        )
+        self._amqp_queue.close_callbacks.add(
+            self._queue_closed_callback,
+            weak=True,
+        )
 
     def _wake_up_on(
         self,
