@@ -251,7 +251,7 @@ class RobustQueueIterator(QueueIterator):
         super().__init__(queue, **kwargs)
 
         # Remove close callback to survive reconnection
-        self._amqp_queue.close_callbacks.discard(self._set_closed)
+        self._amqp_queue.close_callbacks.discard(self._queue_closed_callback)
 
         # But listen to connection close to stop iteration when
         # connection is intentionally closed
