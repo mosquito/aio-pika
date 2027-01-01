@@ -43,7 +43,7 @@ which is the default.
 
 ```python
 channel = await connection.channel(
-   publisher_confirms=True, # This is the default
+    publisher_confirms=True,  # This is the default
 )
 ```
 

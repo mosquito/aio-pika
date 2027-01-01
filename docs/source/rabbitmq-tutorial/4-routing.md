@@ -43,6 +43,7 @@ async def main():
     # Binding the queue to the exchange
     await queue.bind(logs_exchange)
 
+
 ...
 ```
 
@@ -59,8 +60,8 @@ async def main():
     ...
 
     # Binding the queue to the exchange
-    await queue.bind(logs_exchange,
-                     routing_key="black")
+    await queue.bind(logs_exchange, routing_key="black")
+
 
 ...
 ```
@@ -120,11 +121,12 @@ Like always we need to create an exchange first:
 ```python
 from aio_pika import ExchangeType
 
+
 async def main():
     ...
 
     direct_logs_exchange = await channel.declare_exchange(
-        'logs', ExchangeType.DIRECT
+        "logs", ExchangeType.DIRECT
     )
 ```
 
@@ -156,8 +158,8 @@ async def main():
     queue = await channel.declare_queue(exclusive=True)
 
     # Binding the queue to the exchange
-    await queue.bind(direct_logs_exchange,
-                     routing_key=severity)
+    await queue.bind(direct_logs_exchange, routing_key=severity)
+
 
 ...
 ```

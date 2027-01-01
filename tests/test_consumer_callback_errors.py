@@ -18,9 +18,9 @@ class RecordCollector(logging.Handler):
 async def test_callback_error_keeps_consumer(connection: aio_pika.Connection):
     """A failing consumer callback must not stop the consumer.
 
-    The queue logger reports the exception once. The event loop must get
-    no unhandled exception, and the exception must not come back when the
-    channel closes. See issue #688.
+    The aiormq channel logger reports the exception once. The event loop
+    must get no unhandled exception, and the exception must not come back
+    when the channel closes. See issue #688.
     """
     loop = asyncio.get_running_loop()
     previous_handler = loop.get_exception_handler()
@@ -31,16 +31,17 @@ async def test_callback_error_keeps_consumer(connection: aio_pika.Connection):
 
     records: List[logging.LogRecord] = []
     collector = RecordCollector(records)
-    logger = logging.getLogger("aio_pika.queue")
+    logger = logging.getLogger("aiormq.channel")
     logger.addHandler(collector)
 
     channel = await connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
     processed: asyncio.Queue = asyncio.Queue()
+    error = RuntimeError("callback failure")
 
     async def callback(message: AbstractIncomingMessage) -> None:
         if message.body == b"fail":
-            raise RuntimeError("callback failure")
+            raise error
         await message.ack()
         await processed.put(message.body)
 
@@ -67,6 +68,7 @@ async def test_callback_error_keeps_consumer(connection: aio_pika.Connection):
     assert body == b"next"
     assert not loop_errors, loop_errors
     assert len(records) == 1, [record.getMessage() for record in records]
-    assert "callback failure" in records[0].getMessage()
+    assert records[0].exc_info
+    assert records[0].exc_info[1] is error
     assert channel.is_closed
     assert not connection.is_closed

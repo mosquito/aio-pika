@@ -135,6 +135,7 @@ class RPC(Base):
         )
 
     async def close(self) -> None:
+        """Remove this RPC's result queue and detach its channel callbacks."""
         if not hasattr(self, "result_queue"):
             log.warning("RPC already closed")
             return
@@ -159,6 +160,8 @@ class RPC(Base):
 
         log.debug("Deleting %r", self.result_queue)
         await self.result_queue.delete()
+        self.channel.close_callbacks.discard(self.on_close)
+        self.channel.return_callbacks.discard(self.on_message_returned)
         del self.result_queue
         del self.dlx_exchange
 
@@ -282,15 +285,21 @@ class RPC(Base):
 
         future = self.futures.pop(message.correlation_id, None)
 
-        if future is None:
+        if future is None or future.done():
             log.warning("Unknown message: %r", message)
             return
 
         try:
             payload = await self.deserialize_message(message)
         except Exception as e:
+            if future.done():
+                return
             log.error("Failed to deserialize response on message: %r", message)
             future.set_exception(e)
+            return
+
+        # Calling tasks can be cancelled while a custom decoder is awaiting.
+        if future.done():
             return
 
         if message.type == RPCMessageType.RESULT.value:

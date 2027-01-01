@@ -11,6 +11,7 @@ Simple consumer:
 import asyncio
 import aiormq
 
+
 async def on_message(message):
     """
     on_message doesn't necessarily have to be defined as async.
@@ -19,8 +20,9 @@ async def on_message(message):
     print(f" [x] Received message {message!r}")
     print(f"Message body is: {message.body!r}")
     print("Before sleep!")
-    await asyncio.sleep(5)   # Represents async I/O operations
+    await asyncio.sleep(5)  # Represents async I/O operations
     print("After sleep!")
+
 
 async def main():
     # Perform connection
@@ -30,10 +32,11 @@ async def main():
     channel = await connection.channel()
 
     # Declaring queue
-    declare_ok = await channel.queue_declare('helo')
+    declare_ok = await channel.queue_declare("helo")
     consume_ok = await channel.basic_consume(
         declare_ok.queue, on_message, no_ack=True
     )
+
 
 loop = asyncio.get_event_loop()
 loop.run_until_complete(main())
@@ -51,9 +54,10 @@ from aiormq.abc import DeliveredMessage
 
 MESSAGE: Optional[DeliveredMessage] = None
 
+
 async def main():
     global MESSAGE
-    body = b'Hello World!'
+    body = b"Hello World!"
 
     # Perform connection
     connection = await aiormq.connect("amqp://guest:guest@localhost//")
@@ -63,18 +67,19 @@ async def main():
     declare_ok = await channel.queue_declare("hello", auto_delete=True)
 
     # Sending the message
-    await channel.basic_publish(body, routing_key='hello')
+    await channel.basic_publish(body, routing_key="hello")
     print(f" [x] Sent {body}")
 
     MESSAGE = await channel.basic_get(declare_ok.queue)
     print(f" [x] Received message from {declare_ok.queue!r}")
+
 
 loop = asyncio.get_event_loop()
 loop.run_until_complete(main())
 
 assert MESSAGE is not None
 assert MESSAGE.routing_key == "hello"
-assert MESSAGE.body == b'Hello World!'
+assert MESSAGE.body == b"Hello World!"
 ```
 
 ## The [patio](https://github.com/patio-python/patio) and the [patio-rabbitmq](https://github.com/patio-python/patio-rabbitmq)
@@ -89,14 +94,17 @@ from patio_rabbitmq import RabbitMQBroker
 
 rpc = Registry(project="patio-rabbitmq", auto_naming=False)
 
+
 @rpc("sum")
 def sum(*args):
     return sum(args)
 
+
 async def main():
     async with ThreadPoolExecutor(rpc, max_workers=16) as executor:
         async with RabbitMQBroker(
-            executor, amqp_url="amqp://guest:guest@localhost/",
+            executor,
+            amqp_url="amqp://guest:guest@localhost/",
         ) as broker:
             await broker.join()
 ```
@@ -108,16 +116,18 @@ import asyncio
 from patio import NullExecutor, Registry
 from patio_rabbitmq import RabbitMQBroker
 
+
 async def main():
     async with NullExecutor(Registry(project="patio-rabbitmq")) as executor:
         async with RabbitMQBroker(
-            executor, amqp_url="amqp://guest:guest@localhost/",
+            executor,
+            amqp_url="amqp://guest:guest@localhost/",
         ) as broker:
-            print(await asyncio.gather(
-                *[
-                    broker.call("mul", i, i, timeout=1) for i in range(10)
-                 ]
-            ))
+            print(
+                await asyncio.gather(
+                    *[broker.call("mul", i, i, timeout=1) for i in range(10)]
+                )
+            )
 ```
 
 
@@ -134,16 +144,16 @@ from faststream.rabbit import RabbitBroker
 broker = RabbitBroker("amqp://guest:guest@localhost:5672/")
 app = FastStream(broker)
 
+
 @broker.subscriber("user")
 async def user_created(user_id: int):
     assert isinstance(user_id, int)
     return f"user-{user_id}: created"
 
+
 @app.after_startup
 async def pub_smth():
-    assert (
-        await broker.publish(1, "user", rpc=True)
-    ) ==  "user-1: created"
+    assert (await broker.publish(1, "user", rpc=True)) == "user-1: created"
 ```
 
 Also, **FastStream** validates messages by **pydantic**, generates your project **AsyncAPI** spec, supports In-Memory testing, RPC calls, and more.
@@ -164,11 +174,13 @@ sio = socketio.AsyncServer(client_manager=socketio.AsyncAioPikaManager())
 app = web.Application()
 sio.attach(app)
 
+
 @sio.event
 async def chat_message(sid, data):
     print("message ", data)
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     web.run_app(app)
 ```
 
@@ -180,11 +192,13 @@ import socketio
 
 sio = socketio.AsyncClient()
 
-async def main():
-    await sio.connect('http://localhost:8080')
-    await sio.emit('chat_message', {'response': 'my response'})
 
-if __name__ == '__main__':
+async def main():
+    await sio.connect("http://localhost:8080")
+    await sio.emit("chat_message", {"response": "my response"})
+
+
+if __name__ == "__main__":
     asyncio.run(main())
 ```
 
@@ -199,9 +213,11 @@ from taskiq_aio_pika import AioPikaBroker
 
 broker = AioPikaBroker()
 
+
 @broker.task
 async def test() -> None:
     print("nothing")
+
 
 async def main():
     await broker.startup()
@@ -241,6 +257,7 @@ And it also uses **aio-pika** to interact with **RabbitMQ** deep inside!
 ```python
 from aio_pika_batch import BatchConsumer, BatchConsumerSettings, MessageResult
 
+
 class MyConsumer(BatchConsumer):
     async def process_messages(self, messages):
         for msg in messages:
@@ -250,12 +267,15 @@ class MyConsumer(BatchConsumer):
             except TransientError:
                 yield MessageResult.REQUEUE
 
-consumer = MyConsumer(BatchConsumerSettings(
-    queue_name="my-queue",
-    batch_size=50,
-    batch_timeout=2.0,
-    num_workers=4,
-))
+
+consumer = MyConsumer(
+    BatchConsumerSettings(
+        queue_name="my-queue",
+        batch_size=50,
+        batch_timeout=2.0,
+        num_workers=4,
+    )
+)
 await consumer.run()
 ```
 

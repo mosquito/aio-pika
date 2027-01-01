@@ -53,6 +53,7 @@ Documentation = "https://docs.aio-pika.com/"
 [dependency-groups]
 dev = [
     { include-group = "test" },
+    { include-group = "coveralls" },
     { include-group = "lint" },
     "collective-checkdocs",
     "nox",
@@ -66,11 +67,11 @@ dev = [
     "sphinx-design",
 ]
 lint = ["mypy", "ruff"]
+coveralls = ["coveralls"]
 test = [
     "aiomisc",
     "aiomisc-pytest",
     "coverage",
-    "coveralls",
     "pytest",
     "pytest-cov",
     "pytest-rst",

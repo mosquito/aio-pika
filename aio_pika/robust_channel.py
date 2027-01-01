@@ -26,6 +26,7 @@ from .abc import (
     TimeoutType,
 )
 from .channel import Channel
+from .exceptions import ChannelInvalidStateError
 from .exchange import Exchange, ExchangeType
 from .log import get_logger
 from .queue import Queue
@@ -86,11 +87,34 @@ class RobustChannel(Channel, AbstractRobustChannel):
 
         self.close_callbacks.remove(self._set_closed_callback)
 
+    def __check_connection(self) -> None:
+        # A closed connection is never ready again, so waiting would hang
+        if self._connection.close_called or self._connection.is_closed:
+            raise ChannelInvalidStateError("Connection is closed")
+
     async def ready(self) -> None:
+        self.__check_connection()
         await self._connection.ready()
-        await self.__restored.wait()
+        if self.__restored.is_set():
+            return
+
+        restored = asyncio.create_task(self.__restored.wait())
+        closed = asyncio.ensure_future(self._connection.closed())
+        try:
+            await asyncio.wait(
+                (restored, closed),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if self._connection.is_closed:
+                raise ChannelInvalidStateError("Connection is closed")
+        finally:
+            closed.cancel()
+            if not restored.done():
+                restored.cancel()
+                await asyncio.gather(restored, return_exceptions=True)
 
     async def get_underlay_channel(self) -> aiormq.abc.AbstractChannel:
+        self.__check_connection()
         await self._connection.ready()
         return await super().get_underlay_channel()
 
@@ -445,17 +469,26 @@ class RobustChannel(Channel, AbstractRobustChannel):
         nowait: bool = False,
     ) -> aiormq.spec.Queue.DeleteOk | None:
         await self.ready()
+        # Forget the queue before the request is sent, otherwise the
+        # Basic.Cancel for its consumers would start a recovery
         queues = self._queues.pop(queue_name, set())
+        consumers = [(queue, dict(queue._consumers)) for queue in queues]
         for queue in queues:
             queue._consumers.clear()
-        result = await super().queue_delete(
-            queue_name=queue_name,
-            timeout=timeout,
-            if_unused=if_unused,
-            if_empty=if_empty,
-            nowait=nowait,
-        )
-        return result
+        try:
+            return await super().queue_delete(
+                queue_name=queue_name,
+                timeout=timeout,
+                if_unused=if_unused,
+                if_empty=if_empty,
+                nowait=nowait,
+            )
+        except aiormq.exceptions.ChannelClosed:
+            # The broker refused, so the queue and its consumers still exist
+            for queue, queue_consumers in consumers:
+                queue._consumers.update(queue_consumers)
+                self._queues[queue_name].add(queue)
+            raise
 
 
 __all__ = ("RobustChannel",)

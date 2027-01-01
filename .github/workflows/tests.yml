@@ -110,7 +110,8 @@ jobs:
             tests
         env:
           FORCE_COLOR: 1
-      - run: uv run --no-sync coveralls
+      # Coveralls requires a PyO3 version that does not support Python 3.13t.
+      - run: uv run --locked --isolated --python 3.14 --only-group coveralls coveralls
         env:
           COVERALLS_PARALLEL: 'true'
           COVERALLS_SERVICE_NAME: github

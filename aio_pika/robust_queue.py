@@ -82,7 +82,12 @@ class RobustQueue(Queue, AbstractRobustQueue):
             await self.bind(exchange, routing_key, **kwargs)
 
         for consumer_tag, kwargs in consumers:
-            await self.consume(consumer_tag=consumer_tag, **kwargs)
+            # A previous await may have let cancel() remove or replace
+            # this consumer. Don't write it back if cancelled mid-RPC either.
+            if self._consumers.get(consumer_tag) is kwargs:
+                await self.consume(
+                    consumer_tag=consumer_tag, robust=False, **kwargs
+                )
 
     async def _probe(self, channel: aiormq.abc.AbstractChannel) -> None:
         await channel.queue_declare(
@@ -110,7 +115,6 @@ class RobustQueue(Queue, AbstractRobustQueue):
         if_empty: bool = True,
         timeout: TimeoutType = None,
     ) -> aiormq.spec.Queue.DeleteOk:
-        self._consumers.clear()
         return await self.channel.queue_delete(
             self.name,
             if_unused=if_unused,
@@ -251,7 +255,7 @@ class RobustQueueIterator(QueueIterator):
         super().__init__(queue, **kwargs)
 
         # Remove close callback to survive reconnection
-        self._amqp_queue.close_callbacks.discard(self._set_closed)
+        self._amqp_queue.close_callbacks.discard(self._queue_closed_callback)
 
         # But listen to connection close to stop iteration when
         # connection is intentionally closed
@@ -269,6 +273,20 @@ class RobustQueueIterator(QueueIterator):
             self._closed.set_result(True)
         self._message_or_closed.set()
 
+    async def close(self) -> None:
+        """Close the iterator and stop restoring its consumer.
+
+        While the channel is closed, Basic.Cancel cannot be sent, so the
+        consumer would stay registered for recovery and the next
+        reconnection would subscribe this closed iterator again.
+        """
+        consumer_tag = self.consumer_tag
+        if consumer_tag is not None and isinstance(
+            self._amqp_queue, RobustQueue
+        ):
+            self._amqp_queue._consumers.pop(consumer_tag, None)
+        await super().close()
+
     async def consume(self) -> None:
         """Consume with retry on channel errors.
 
@@ -284,6 +302,11 @@ class RobustQueueIterator(QueueIterator):
 
                 return await super().consume()
             except ChannelInvalidStateError:
+                # A connection closed on purpose is never restored
+                if hasattr(channel, "_connection"):
+                    connection = channel._connection
+                    if connection.is_closed or connection.close_called:
+                        raise
                 log.debug(
                     "Channel invalid state in %r, waiting for restoration",
                     self,

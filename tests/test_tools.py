@@ -2,12 +2,18 @@ import asyncio
 import logging
 from copy import copy
 from threading import Event, Thread
+from types import coroutine
 from typing import Any, List
 from unittest import mock
 
 import pytest
 
-from aio_pika.tools import CallbackCollection, ensure_awaitable
+from aio_pika.tools import (
+    CallbackCollection,
+    OneShotCallback,
+    create_task,
+    ensure_awaitable,
+)
 
 
 log = logging.getLogger(__name__)
@@ -217,6 +223,17 @@ class TestEnsureAwaitable:
         assert await func(2) == 4
         assert await func(4) == 16
 
+    async def test_generator_based_coroutine(self):
+        @coroutine
+        def square(x):
+            yield from asyncio.sleep(0).__await__()
+            return x * x
+
+        with pytest.deprecated_call(match="You probably registering the"):
+            func = ensure_awaitable(square)
+
+        assert await func(2) == 4
+
     async def test_something_awaitable_returned(self):
 
         def non_coro(x):
@@ -243,3 +260,149 @@ class TestEnsureAwaitable:
 
         with pytest.deprecated_call(match="Function"):
             assert await func(2) == 4
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+async def test_create_task_async_callable(event_loop):
+    class Callback:
+        async def __call__(self, value, *, increment):
+            await asyncio.sleep(0)
+            return value + increment
+
+    assert (
+        await create_task(
+            Callback(),
+            40,
+            increment=2,
+            loop=event_loop,
+        )
+        == 42
+    )
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+async def test_create_task_async_callable_exception(caplog):
+    error = ValueError("callback failed")
+    loop = asyncio.get_running_loop()
+    loop_errors: List[Any] = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(
+        lambda _, context: loop_errors.append(context),
+    )
+
+    class Callback:
+        async def __call__(self):
+            raise error
+
+    try:
+        with caplog.at_level(logging.DEBUG, logger="aio_pika.tools"):
+            with pytest.raises(ValueError) as caught:
+                await create_task(Callback())
+
+        assert caught.value is error
+        assert [r.exc_info[1] for r in caplog.records if r.exc_info] == [
+            error,
+        ]
+        assert not loop_errors
+    finally:
+        loop.set_exception_handler(previous_handler)
+
+
+async def test_create_task_callable_class():
+    class Callback:
+        def __init__(self, value):
+            self.value = value
+
+        async def __call__(self):
+            return self.value
+
+    # Exercise the existing synchronous factory path.
+    callback: Callback = await create_task(Callback, 42)  # type: ignore[arg-type]
+
+    assert isinstance(callback, Callback)
+    assert await callback() == 42
+
+
+@pytest.mark.parametrize("shadow", [False, True])
+async def test_create_task_sync_callable(shadow):
+    class Callback:
+        def __call__(self, value):
+            return value + 1
+
+    callback = Callback()
+    call = mock.AsyncMock() if shadow else callback.__call__
+    with mock.patch.object(callback, "__call__", call):
+        assert await create_task(callback, 41) == 42
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_one_shot_waiters_are_independent(timeout, create_task):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    completed = mock.Mock()
+
+    async def callback():
+        started.set()
+        await release.wait()
+        completed()
+
+    one_shot = OneShotCallback(callback)
+    callback_task = asyncio.ensure_future(one_shot())
+
+    async def wait(entered, delay=None):
+        async with asyncio.timeout(delay):
+            entered.set()
+            return await one_shot.wait()
+
+    first_entered = asyncio.Event()
+    second_entered = asyncio.Event()
+
+    try:
+        async with asyncio.timeout(5):
+            await started.wait()
+            second = create_task(wait(second_entered))
+            await second_entered.wait()
+            first = create_task(wait(first_entered, 0 if timeout else None))
+            await first_entered.wait()
+
+            if timeout:
+                with pytest.raises(TimeoutError):
+                    await first
+            else:
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+
+            assert not second.done()
+            assert not callback_task.done()
+            release.set()
+            assert await second is True
+            completed.assert_called_once_with()
+    finally:
+        release.set()
+        await asyncio.gather(callback_task, return_exceptions=True)
+
+
+async def test_one_shot_wait_returns_completion_result():
+    one_shot = OneShotCallback(mock.AsyncMock())
+    with mock.patch.object(
+        one_shot.finished,
+        "set",
+        wraps=one_shot.finished.set,
+    ) as finish:
+        await one_shot()
+        assert await asyncio.wait_for(one_shot.wait(), 1) is True
+        finish.assert_called_once_with()
+
+
+async def test_one_shot_cancelled_before_start_still_finishes():
+    callback = mock.AsyncMock()
+    one_shot = OneShotCallback(callback)
+    task = asyncio.ensure_future(one_shot())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert await asyncio.wait_for(one_shot.wait(), 1) is True
+    callback.assert_not_called()
+    assert not hasattr(one_shot, "callback")

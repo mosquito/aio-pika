@@ -590,31 +590,38 @@ class UnderlayChannel:
         close_callback: Callable[..., Awaitable[Any]],
         **kwargs: Any,
     ) -> "UnderlayChannel":
-        close_callback = OneShotCallback(close_callback)
-
         await connection.ready()
-        connection.closing.add_done_callback(close_callback)
-        channel = await connection.channel(**kwargs)
-        channel.closing.add_done_callback(close_callback)
+        connection_closing = connection.closing
+
+        on_close_callback = OneShotCallback(close_callback)
+
+        def release_observer(_: asyncio.Future | None = None) -> None:
+            connection_closing.remove_done_callback(on_close_callback)
+            connection_closing.cancel()
+
+        connection_closing.add_done_callback(on_close_callback)
+        try:
+            channel = await connection.channel(**kwargs)
+        except BaseException:
+            release_observer()
+            raise
+
+        # Release the observer even if the callback task never starts.
+        channel_closing = channel.closing
+        channel_closing.add_done_callback(release_observer)
+        channel_closing.add_done_callback(on_close_callback)
 
         return cls(
             channel=channel,
-            close_callback=close_callback,
+            close_callback=on_close_callback,
         )
 
     async def close(self, exc: Optional[ExceptionType] = None) -> Any:
         if self.close_callback.finished.is_set():
             return
 
-        # close callbacks must be fired when closing
-        # and should be deleted later to prevent memory leaks
         await self.channel.close(exc)
         await self.close_callback.wait()
-
-        self.channel.closing.remove_done_callback(self.close_callback)
-        self.channel.connection.closing.remove_done_callback(
-            self.close_callback,
-        )
 
 
 class AbstractChannel(PoolInstance, ABC):

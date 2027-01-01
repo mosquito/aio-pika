@@ -69,7 +69,7 @@ so let's call it *tasks_worker.py*:
 ```python
 async def on_message(message: IncomingMessage):
     print(" [x] Received %r" % message.body)
-    await asyncio.sleep(message.body.count(b'.'))
+    await asyncio.sleep(message.body.count(b"."))
     print(" [x] Done")
 ```
 
@@ -150,7 +150,7 @@ from the worker, once we're done with a task.
 ```python
 async def on_message(message: IncomingMessage):
     print(" [x] Received %r" % message.body)
-    await asyncio.sleep(message.body.count(b'.'))
+    await asyncio.sleep(message.body.count(b"."))
     print(" [x] Done")
     await message.ack()
 ```

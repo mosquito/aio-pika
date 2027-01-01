@@ -186,6 +186,7 @@ async def test_robust_reconnect(
 
         async with read_channel:
             shared = []
+            all_received = asyncio.Event()
 
             # Declaring temporary queue
             queue = await write_channel.declare_queue(
@@ -207,8 +208,10 @@ async def test_robust_reconnect(
                         event_loop.call_soon(consumer_event.set)
 
                         async for message in q:
-                            shared.append(message)
                             await message.ack()
+                            shared.append(message)
+                            if len(shared) == 10:
+                                all_received.set()
                 finally:
                     logging.info("Exit reader task")
 
@@ -242,8 +245,7 @@ async def test_robust_reconnect(
                         queue.name,
                     )
 
-                while len(shared) < 10:
-                    await asyncio.sleep(0.1)
+                await all_received.wait()
 
                 assert len(shared) == 10
 
@@ -255,8 +257,6 @@ async def test_robust_reconnect(
             finally:
                 await queue.purge()
 
-    # Waiting for rabbitmq queue not in use
-    await asyncio.sleep(1)
     await queue.delete()
 
 
@@ -279,64 +279,39 @@ async def test_channel_locked_resource2(connection: aio_pika.RobustConnection):
         await q2.consume(print, exclusive=True)
 
 
+@aiomisc.timeout(20)
 async def test_channel_close_when_exclusive_queue(
-    create_connection,
-    create_direct_connection,
+    connection: RobustConnection,
+    direct_connection,
     proxy: TCPProxy,
-    event_loop,
 ):
-    logging.info("Creating connections")
-    direct_conn, proxy_conn = await asyncio.gather(
-        create_direct_connection(),
-        create_connection(),
-    )
+    locked = asyncio.Event()
+    restored = asyncio.Event()
 
-    logging.info("Creating channels")
-    direct_channel, proxy_channel = await asyncio.gather(
-        direct_conn.channel(),
-        proxy_conn.channel(),
-    )
+    def on_close(_, exc):
+        if isinstance(exc, aiormq.exceptions.ChannelLockedResource):
+            locked.set()
 
-    reconnect_event = asyncio.Event()
-    proxy_conn.reconnect_callbacks.add(
-        lambda *_: reconnect_event.set(),
-        weak=False,
-    )
+    connection.close_callbacks.add(on_close)
+    connection.reconnect_callbacks.add(lambda *_: restored.set())
 
-    qname = get_random_name("robust", "exclusive", "queue")
+    name = get_random_name("robust", "exclusive", "queue")
+    channel = await connection.channel()
+    queue = await channel.declare_queue(name, exclusive=True, durable=True)
 
-    logging.info("Declaring exclusing queue: %s", qname)
-    proxy_queue = await proxy_channel.declare_queue(
-        qname,
-        exclusive=True,
-        durable=True,
-    )
+    # Delete the queue on a separate channel to keep it in the recovery list.
+    async with connection.channel() as other:
+        await other.queue_delete(name)
+    direct_channel = await direct_connection.channel()
+    await direct_channel.declare_queue(name, exclusive=True, durable=True)
 
-    logging.info("Disconnecting all proxy connections")
     await proxy.disconnect_all()
-    await asyncio.sleep(0.5)
+    await locked.wait()
+    assert not restored.is_set()
 
-    logging.info("Declaring exclusive queue through direct channel")
-    await direct_channel.declare_queue(
-        qname,
-        exclusive=True,
-        durable=True,
-    )
-
-    async def close_after(delay, closer):
-        await asyncio.sleep(delay)
-        logging.info("Disconnecting direct connection")
-        await closer()
-        logging.info("Closed")
-
-    await event_loop.create_task(close_after(5, direct_conn.close))
-
-    # reconnect fired
-    await reconnect_event.wait()
-
-    # Wait method ready
-    await proxy_conn.connected.wait()
-    await proxy_queue.delete()
+    await direct_connection.close()
+    await restored.wait()
+    await queue.delete()
 
 
 async def test_context_process_abrupt_channel_close(
@@ -753,6 +728,7 @@ async def test_queue_iterator_reconnect_after_disconnect(
 
     messages_received: List[bytes] = []
     consumer_ready = asyncio.Event()
+    batch_received = asyncio.Event()
     consumer_error: Optional[Exception] = None
 
     async with connection, direct_connection:
@@ -767,11 +743,13 @@ async def test_queue_iterator_reconnect_after_disconnect(
         async def consumer():
             nonlocal consumer_error
             try:
-                consumer_ready.set()
                 async with queue.iterator() as queue_iter:
+                    consumer_ready.set()
                     async for message in queue_iter:
-                        messages_received.append(message.body)
                         await message.ack()
+                        messages_received.append(message.body)
+                        if len(messages_received) in (3, 6):
+                            batch_received.set()
             except Exception as e:
                 consumer_error = e
                 raise
@@ -788,10 +766,8 @@ async def test_queue_iterator_reconnect_after_disconnect(
                     routing_key=queue_name,
                 )
 
-            # Wait for messages to be received
-            while len(messages_received) < 3:
-                await asyncio.sleep(0.1)
-
+            await batch_received.wait()
+            batch_received.clear()
             assert len(messages_received) == 3
 
             # Disconnect and trigger reconnection
@@ -806,10 +782,7 @@ async def test_queue_iterator_reconnect_after_disconnect(
                     routing_key=queue_name,
                 )
 
-            # Wait for all messages to be received
-            while len(messages_received) < 6:
-                await asyncio.sleep(0.1)
-
+            await batch_received.wait()
             assert len(messages_received) == 6
             assert consumer_error is None
 
@@ -948,8 +921,8 @@ async def test_iterator_survives_reconnection(
         await msg1.ack()
         assert msg1.body == b"test message 1"
 
-        # Small delay to ensure ack is processed before disconnect
-        await asyncio.sleep(0.1)
+        # Wait for a reply on the same channel after the acknowledgement.
+        await queue.declare()
 
         # Disconnect (simulate network issue)
         await proxy.disconnect_all()
@@ -967,31 +940,82 @@ async def test_iterator_survives_reconnection(
             routing_key=queue.name,
         )
 
-        # Iterator should still work (not raise StopAsyncIteration)
-        # This is the key assertion - before the fix, this would fail
-        # because the iterator would have exited during reconnection
-        received_messages = []
-        for _ in range(2):  # Try to receive up to 2 messages
-            try:
-                msg = await asyncio.wait_for(iterator.__anext__(), timeout=5)
-                received_messages.append(msg.body)
-                await msg.ack()
-                if msg.body == b"test message 2":
-                    break
-            except asyncio.TimeoutError:
-                break
-
-        # The important thing is that we received message 2 after reconnection
-        # Message 1 might be redelivered if ack didn't complete before
-        # disconnect
-        assert b"test message 2" in received_messages, (
-            f"Did not receive message 2. Got: {received_messages}"
-        )
+        msg2 = await asyncio.wait_for(anext(iterator), timeout=5)
+        assert msg2.body == b"test message 2"
+        await msg2.ack()
 
         await iterator.__aexit__(None, None, None)
 
         # Clean up queue
         await queue.delete()
+
+
+@aiomisc.timeout(30)
+async def test_iterator_closed_while_disconnected_is_not_restored(
+    create_connection,
+    direct_connection,
+    proxy: TCPProxy,
+):
+    connection = await create_connection()
+    restored = asyncio.Event()
+    connection.reconnect_callbacks.add(lambda *_: restored.set())
+    release = asyncio.Event()
+
+    async def hold_server_frames(data):
+        await release.wait()
+        return data
+
+    async with connection:
+        channel = await connection.channel()
+        queue = await channel.declare_queue(
+            get_random_name("iterator", "closed", "offline"),
+            auto_delete=False,
+        )
+        publisher = await direct_connection.channel()
+        try:
+            # The acknowledgement fails while the connection is down and
+            # the error leaves the iterator before reconnection.
+            with pytest.raises(aiormq.exceptions.ChannelInvalidStateError):
+                async with queue.iterator() as iterator:
+                    await publisher.default_exchange.publish(
+                        Message(b"interrupted"),
+                        routing_key=queue.name,
+                    )
+                    message = await asyncio.wait_for(anext(iterator), 5)
+                    closed = asyncio.Event()
+                    channel.close_callbacks.add(lambda *_: closed.set())
+                    proxy.set_content_processors(None, hold_server_frames)
+                    await proxy.disconnect_all()
+                    await asyncio.wait_for(closed.wait(), 5)
+                    assert channel.is_closed
+                    async with message.process():
+                        pass
+            proxy.set_content_processors(None, None)
+            release.set()
+            await asyncio.wait_for(restored.wait(), 10)
+            await asyncio.wait_for(channel.ready(), 5)
+
+            # Reconnection must not subscribe the closed iterator again,
+            # otherwise its deliveries are never processed or acknowledged.
+            declared = await publisher.declare_queue(queue.name, passive=True)
+            assert declared.declaration_result.consumer_count == 0
+
+            await publisher.default_exchange.publish(
+                Message(b"after reconnect"),
+                routing_key=queue.name,
+            )
+            received = set()
+            async with queue.iterator() as iterator:
+                for _ in range(2):
+                    message = await asyncio.wait_for(anext(iterator), 5)
+                    received.add(message.body)
+                    await message.ack()
+            assert received == {b"interrupted", b"after reconnect"}
+        finally:
+            proxy.set_content_processors(None, None)
+            release.set()
+            cleanup_queue = await publisher.get_queue(queue.name)
+            await cleanup_queue.delete(if_unused=False, if_empty=False)
 
 
 @aiomisc.timeout(30)
@@ -1092,44 +1116,151 @@ async def test_consumer_resumes_after_connection_close(
             await queue.delete()
 
 
-async def test_close_does_not_hang_during_reconnect(event_loop):
-    """Test that close() does not hang when reconnection loop is active.
+@pytest.mark.parametrize("close", [True, False])
+@aiomisc.timeout(20)
+async def test_ready_during_reconnect(
+    connection, create_task, proxy: TCPProxy, close
+):
+    handshake = asyncio.Event()
+    release = asyncio.Event()
 
-    Reproduces the race condition where close() cancels __reconnection_task
-    while __connection_factory is inside Connection.connect(). Without the
-    fix (_close_called set before cancel), CancelledError would be swallowed
-    by the except block and close() would hang waiting for the task to finish.
+    async def hold_server_frames(data):
+        handshake.set()
+        await release.wait()
+        return data
+
+    channel = await connection.channel()
+    proxy.set_content_processors(None, hold_server_frames)
+    try:
+        await proxy.disconnect_all()
+        await handshake.wait()
+        assert not connection.connected.is_set()
+
+        ready = channel.ready
+        waiting = asyncio.Event()
+
+        async def observe_ready():
+            waiting.set()
+            await ready()
+
+        with patch.object(channel, "ready", observe_ready):
+            tasks = [
+                create_task(connection.ready()),
+                create_task(ready()),
+                create_task(channel.declare_queue(exclusive=True)),
+            ]
+            await waiting.wait()
+        assert all(not task.done() for task in tasks)
+
+        if close:
+            await connection.close()
+        else:
+            release.set()
+
+        _, pending = await asyncio.wait(tasks, timeout=5)
+        assert not pending
+        if close:
+            for task in tasks:
+                with pytest.raises(
+                    RuntimeError,
+                    match="connection closed",
+                ):
+                    await task
+        else:
+            _, _, queue = await asyncio.gather(*tasks)
+            assert queue.name
+    finally:
+        release.set()
+        proxy.set_content_processors(None, None)
+
+
+async def test_close_while_waiting_for_channel_restore(
+    connection,
+    create_task,
+):
+    channel = await connection.channel()
+    await channel.close()
+    task = create_task(channel.ready())
+    await asyncio.sleep(0)
+    assert not task.done()
+    await connection.close()
+    done, _ = await asyncio.wait({task}, timeout=1)
+    assert task in done
+    with pytest.raises(aiormq.exceptions.ChannelInvalidStateError):
+        await task
+
+
+@pytest.mark.parametrize("fail_fast", [True, False])
+async def test_pending_connect_fails_on_close(fail_fast, create_task):
+    """Verify that close() unblocks connect() during the first attempt.
+
+    Stall the first network attempt and call close() once it has started.
+    With fail_fast enabled, connect() waits for the attempt's result.
+    With fail_fast disabled, connect() waits for the connected event.
+
+    After close() returns, observe the task with asyncio.wait() so the
+    timeout does not cancel it. The task must finish with RuntimeError.
     """
     connect_entered = asyncio.Event()
 
-    async def slow_connect(self, timeout=None):
+    async def stalled_connect(self, timeout=None):
         connect_entered.set()
-        # Simulate a long connection attempt that will be cancelled
-        await asyncio.sleep(3600)
+        await asyncio.Event().wait()
 
-    url = URL(
-        "amqp://guest:guest@localhost/?reconnect_interval=0.1&fail_fast=0"
-    )
-    conn = RobustConnection(url, loop=event_loop)
+    url = URL("amqp://guest:guest@localhost/?reconnect_interval=0.1")
+    async with RobustConnection(url, fail_fast=fail_fast) as conn:
+        with patch.object(Connection, "connect", stalled_connect):
+            task = create_task(conn.connect())
+            await asyncio.wait_for(connect_entered.wait(), timeout=5)
+            await asyncio.wait_for(conn.close(), timeout=5)
 
-    with patch.object(Connection, "connect", slow_connect):
-        # Start the connection (launches __connection_factory task).
-        # connect() will await connected.wait() which never resolves
-        # since Connection.connect is mocked, so run it as a task.
-        connect_task = event_loop.create_task(conn.connect())
+            done, _ = await asyncio.wait({task}, timeout=1)
+            assert task in done, "connect() is still pending after close()"
+            with pytest.raises(RuntimeError, match="connection closed"):
+                await task
 
-        # Wait until __connection_factory enters Connection.connect()
-        await asyncio.wait_for(connect_entered.wait(), timeout=5)
 
-        # Now close() should cancel the reconnection task and return
-        # promptly. Before the fix this would hang because CancelledError
-        # was swallowed (_close_called was not yet set when cancel arrived).
-        await asyncio.wait_for(conn.close(), timeout=5)
+async def test_pending_reconnect_fails_on_close(amqp_direct_url, create_task):
+    """Verify that close() unblocks reconnect() during a new attempt.
 
-    # Cancel connect_task which is stuck on connected.wait()
-    connect_task.cancel()
-    with suppress(asyncio.CancelledError):
-        await connect_task
+    Establish the initial connection to RabbitMQ, then stall the
+    replacement attempt. Wait for reconnect() to enter connect() and
+    for the replacement attempt to start before calling close().
+
+    After close() returns, the reconnect() task must finish on its own
+    with RuntimeError. The timeout only bounds the observation.
+    """
+    connect_entered = asyncio.Event()
+    reconnect_waiting = asyncio.Event()
+
+    async def stalled_connect(self, timeout=None):
+        connect_entered.set()
+        await asyncio.Event().wait()
+
+    async with await aio_pika.connect_robust(
+        amqp_direct_url,
+        timeout=5,
+        reconnect_interval=0.1,
+    ) as conn:
+        connect = conn.connect
+
+        async def observe_connect():
+            reconnect_waiting.set()
+            await connect()
+
+        with (
+            patch.object(Connection, "connect", stalled_connect),
+            patch.object(conn, "connect", observe_connect),
+        ):
+            task = create_task(conn.reconnect())
+            await asyncio.wait_for(reconnect_waiting.wait(), timeout=5)
+            await asyncio.wait_for(connect_entered.wait(), timeout=5)
+            await asyncio.wait_for(conn.close(), timeout=5)
+
+            done, _ = await asyncio.wait({task}, timeout=1)
+            assert task in done, "reconnect() is still pending after close()"
+            with pytest.raises(RuntimeError, match="connection closed"):
+                await task
 
 
 @pytest.mark.parametrize("buffered", [False, True])
@@ -1171,9 +1302,10 @@ async def test_process_error_during_reconnection(
                         Message(b"buffered"),
                         routing_key=queue.name,
                     )
-                    async with asyncio.timeout(5):
-                        while iterator._queue.empty():
-                            await asyncio.sleep(0.01)
+                    await asyncio.wait_for(
+                        iterator._message_or_closed.wait(), 5
+                    )
+                    assert not iterator._queue.empty()
                     pending = None
                 else:
                     # Keep the next iteration waiting across the disconnect.
@@ -1252,6 +1384,8 @@ async def test_publish_after_disconnected_failure(
     restored = asyncio.Event()
     connection.reconnect_callbacks.add(lambda *_: restored.set())
     target_port = proxy.target_port
+    closed = asyncio.Event()
+    channel.close_callbacks.add(lambda *_: closed.set())
 
     for attempt in range(3):
         await exchange.publish(Message(b"before"), queue.name, timeout=2)
@@ -1259,12 +1393,12 @@ async def test_publish_after_disconnected_failure(
         assert message.body == b"before"
         old_channel = await channel.get_underlay_channel()
         restored.clear()
+        closed.clear()
         proxy.target_port = proxy_port
         try:
             await proxy.disconnect_all()
-            async with asyncio.timeout(5):
-                while not channel.is_closed:
-                    await asyncio.sleep(0.01)
+            await asyncio.wait_for(closed.wait(), 5)
+            assert channel.is_closed
 
             # A known closed channel must fail promptly, without implicitly
             # waiting for the broker or queuing this message for replay.
@@ -1313,14 +1447,10 @@ async def test_publish_lost_confirmation_is_not_replayed(
         exchange.publish(Message(b"unconfirmed"), queue.name, timeout=10)
     )
     try:
-        async with asyncio.timeout(3):
-            while True:
-                message = await direct_queue.get(fail=False, timeout=1)
-                if message is not None:
-                    break
-                await asyncio.sleep(0.01)
-        assert message.body == b"unconfirmed"
-        await message.ack()
+        async with direct_queue.iterator() as iterator:
+            message = await asyncio.wait_for(anext(iterator), 3)
+            assert message.body == b"unconfirmed"
+            await message.ack()
         assert not publishing.done()
         await proxy.disconnect_all()
         with pytest.raises(aiormq.exceptions.AMQPConnectionError):

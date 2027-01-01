@@ -170,6 +170,8 @@ class RobustConnection(Connection, AbstractRobustConnection):
                 self.__restore_event.set()
                 if not self.__fail_fast_future.done():
                     self.__fail_fast_future.set_exception(e)
+                    # All connect() callers may have stopped waiting.
+                    self.__fail_fast_future.exception()
                     return
 
                 log.warning(
@@ -180,9 +182,14 @@ class RobustConnection(Connection, AbstractRobustConnection):
                     self.reconnect_interval,
                 )
             except asyncio.CancelledError:
-                self.__restore_event.set()
-                if self._close_called or self.is_closed:
+                task = asyncio.current_task()
+                if (
+                    self._close_called
+                    or self.is_closed
+                    or (task is not None and task.cancelling() > 0)
+                ):
                     raise
+                self.__restore_event.set()
                 log.warning(
                     'Connection attempt to "%s" cancelled. '
                     "Reconnecting after %r seconds.",
@@ -235,8 +242,35 @@ class RobustConnection(Connection, AbstractRobustConnection):
                 self.__connection_factory(),
             )
 
-        await self.__fail_fast_future
-        await self.connected.wait()
+        await self.__wait_or_closed(self.__fail_fast_future)
+        await self.ready()
+
+    async def ready(self) -> None:
+        if self.is_closed:
+            raise RuntimeError(f"{self!r} connection closed")
+        if self.connected.is_set():
+            return
+
+        connected = self.loop.create_task(self.connected.wait())
+        try:
+            await self.__wait_or_closed(connected)
+        finally:
+            if not connected.done():
+                connected.cancel()
+                await asyncio.gather(connected, return_exceptions=True)
+
+    async def __wait_or_closed(self, future: asyncio.Future[Any]) -> None:
+        """Wait for a connection milestone or raise if it closes."""
+        if not future.done():
+            await asyncio.wait(
+                (future, self._closed),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+
+        if self.is_closed:
+            raise RuntimeError(f"{self!r} connection closed")
+
+        future.result()
 
     async def reconnect(self) -> None:
         if self.transport:

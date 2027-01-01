@@ -2142,3 +2142,27 @@ class TestCaseAmqpWithConfirms(TestCaseAmqpBase):
         returned = await f
 
         assert returned.body == body
+
+
+async def test_consumer_callback_error_is_reported_once(channel, caplog):
+    await channel.set_qos(prefetch_count=1)
+    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
+    error = RuntimeError("consumer callback failed")
+    processed = asyncio.Event()
+
+    async def callback(message: AbstractIncomingMessage) -> None:
+        async with message.process():
+            if message.body == b"fail":
+                raise error
+        processed.set()
+
+    caplog.set_level(logging.ERROR)
+    tag = await queue.consume(callback)
+    for body in (b"fail", b"next"):
+        await channel.default_exchange.publish(Message(body), queue.name)
+
+    await asyncio.wait_for(processed.wait(), 5)
+    await queue.cancel(tag)
+    await channel.close()
+
+    assert [r.exc_info[1] for r in caplog.records if r.exc_info] == [error]

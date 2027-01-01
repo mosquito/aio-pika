@@ -5,6 +5,7 @@
 ```{eval-rst}
 .. automodule:: aio_pika
     :members:
+    :undoc-members:
 ```
 
 ## Patterns
