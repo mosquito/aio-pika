@@ -276,6 +276,7 @@ class RPC(Base):
         )
 
     async def on_result_message(self, message: AbstractIncomingMessage) -> None:
+        """Resolve the pending call or cancel it if decoding is cancelled."""
         if message.correlation_id is None:
             log.warning(
                 "Message without correlation_id was received: %r",
@@ -291,6 +292,10 @@ class RPC(Base):
 
         try:
             payload = await self.deserialize_message(message)
+        except asyncio.CancelledError:
+            # The future has already been removed from channel close handling.
+            future.cancel()
+            raise
         except Exception as e:
             if future.done():
                 return
