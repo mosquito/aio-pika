@@ -1,9 +1,11 @@
 import asyncio
-from unittest.mock import MagicMock
+import gc
+import weakref
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from aio_pika.queue import QueueIterator
+from aio_pika.queue import Queue, QueueIterator
 from aio_pika.robust_queue import RobustQueueIterator
 
 
@@ -138,3 +140,66 @@ async def test_repeated_cancellation_during_deferred_close(
         exiting.cancel()
         closing.cancel()
         await asyncio.gather(exiting, closing, return_exceptions=True)
+
+
+async def test_queue_close_notifies_live_iterator(monkeypatch):
+
+    channel = MagicMock(is_closed=False)
+    channel.closed.return_value = asyncio.get_running_loop().create_future()
+    queue = Queue(channel, "queue", False, False, False, None)
+    cancel = AsyncMock()
+    monkeypatch.setattr(Queue, "cancel", cancel)
+    iterator = QueueIterator(queue)
+    iterator._consumer_tag = "consumer"
+    message = MagicMock()
+    message.nack = AsyncMock()
+    await iterator.on_message(message)
+
+    await queue.close_callbacks(None)
+
+    assert iterator._closed.done()
+    cancel.assert_awaited_once_with("consumer")
+    message.nack.assert_awaited_once_with(requeue=True, multiple=False)
+    with pytest.raises(StopAsyncIteration):
+        await anext(iterator)
+
+
+async def test_robust_iterator_keeps_recovery_on_channel_close(monkeypatch):
+
+    channel = MagicMock(is_closed=True)
+    channel.closed.return_value = asyncio.get_running_loop().create_future()
+    channel._connection.closed.return_value = (
+        asyncio.get_running_loop().create_future()
+    )
+    queue = Queue(channel, "queue", False, False, False, None)
+    cancel = AsyncMock()
+    monkeypatch.setattr(Queue, "cancel", cancel)
+    iterator = RobustQueueIterator(queue)
+    iterator._consumer_tag = "consumer"
+
+    assert len(queue.close_callbacks) == 1
+
+    # Unlike ordinary iterators, robust iterators must keep the
+    # subscription and only close permanently on connection shutdown.
+    await queue.close_callbacks(None)
+
+    assert not iterator._closed.done()
+    assert iterator.consumer_tag == "consumer"
+    cancel.assert_not_awaited()
+    channel._connection.closed.return_value.set_result(True)
+    await asyncio.sleep(0)
+    assert iterator._closed.done()
+
+
+async def test_queue_callbacks_do_not_keep_unused_iterator_alive():
+    channel = MagicMock()
+    channel.closed.return_value = asyncio.get_running_loop().create_future()
+    queue = Queue(channel, "queue", False, False, False, None)
+    iterator = QueueIterator(queue)
+    reference = weakref.ref(iterator)
+
+    assert len(queue.close_callbacks) == 2
+    del iterator
+    gc.collect()
+    assert reference() is None
+    assert len(queue.close_callbacks) == 0
