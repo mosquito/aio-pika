@@ -306,3 +306,114 @@ async def test_release_after_pool_close_preserves_body_error():
             raise ValueError("body failed")
 
     assert instance.closed
+
+
+async def test_remove_closed_item_allows_replacement():
+    created: list[TestInstanceBase.Instance] = []
+
+    class ClosingPool(Pool[TestInstanceBase.Instance]):
+        def put(self, item: TestInstanceBase.Instance) -> None:
+            if item.closed:
+                self.remove(item)
+                return
+            super().put(item)
+
+    async def create_instance():
+        instance = TestInstanceBase.Instance()
+        created.append(instance)
+        return instance
+
+    pool = ClosingPool(create_instance, max_size=1)
+    async with pool.acquire() as first:
+        await first.close()
+
+    async with pool.acquire() as second:
+        assert second is not first
+        assert not second.closed
+
+    assert len(created) == 2
+    await pool.close()
+    assert second.closed
+
+
+async def test_remove_wakes_waiting_acquisition():
+    created: list[TestInstanceBase.Instance] = []
+    acquired_first = asyncio.Event()
+    waiter_started = asyncio.Event()
+
+    async def create_instance():
+        instance = TestInstanceBase.Instance()
+        created.append(instance)
+        return instance
+
+    pool: Pool[TestInstanceBase.Instance] = Pool(create_instance, max_size=1)
+
+    async def first_holder():
+        async with pool.acquire() as first:
+            acquired_first.set()
+            await waiter_started.wait()
+            pool.remove(first)
+            return first
+
+    async def second_waiter():
+        await acquired_first.wait()
+        waiter_started.set()
+        async with pool.acquire() as second:
+            return second
+
+    first, second = await asyncio.wait_for(
+        asyncio.gather(first_holder(), second_waiter()),
+        timeout=1,
+    )
+    assert second is not first
+    assert len(created) == 2
+    await pool.close()
+
+
+async def test_remove_released_item_and_skips_in_queue():
+    created: list[TestInstanceBase.Instance] = []
+
+    async def create_instance():
+        instance = TestInstanceBase.Instance()
+        created.append(instance)
+        return instance
+
+    pool: Pool[TestInstanceBase.Instance] = Pool(create_instance, max_size=2)
+    async with pool.acquire() as first:
+        pass
+    async with pool.acquire() as reused:
+        assert reused is first
+
+    pool.remove(first)
+
+    async with pool.acquire() as replacement:
+        assert replacement is not first
+
+    assert len(created) == 2
+    await pool.close()
+
+
+async def test_remove_and_discard_missing_and_closed():
+    async def create_instance():
+        return TestInstanceBase.Instance()
+
+    pool: Pool[TestInstanceBase.Instance] = Pool(create_instance, max_size=2)
+    unknown = TestInstanceBase.Instance()
+
+    with pytest.raises(KeyError):
+        pool.remove(unknown)
+
+    pool.discard(unknown)
+
+    async with pool.acquire() as first:
+        pool.discard(first)
+        pool.discard(first)
+        with pytest.raises(KeyError):
+            pool.remove(first)
+
+    await pool.close()
+
+    with pytest.raises(PoolInvalidStateError):
+        pool.remove(unknown)
+    with pytest.raises(PoolInvalidStateError):
+        pool.discard(unknown)
