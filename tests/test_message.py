@@ -215,6 +215,5 @@ def test_encode_expiration_rejects_negative_or_non_finite(expiration):
 def test_encode_expiration_accepts_zero():
     assert Message(body=b"x", expiration=0).properties.expiration == "0"
     assert (
-        Message(body=b"x", expiration=timedelta(0)).properties.expiration
-        == "0"
+        Message(body=b"x", expiration=timedelta(0)).properties.expiration == "0"
     )
