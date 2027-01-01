@@ -1,7 +1,7 @@
 import asyncio
 import time
 from copy import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Tuple
 from unittest.mock import AsyncMock, Mock
 
@@ -192,3 +192,28 @@ def test_encode_expiration_rejects_unsupported_type():
     # misleadingly say "timestamp"
     with pytest.raises(ValueError, match="Invalid expiration type"):
         Message(body=b"x", expiration="100").properties  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "expiration",
+    [
+        -5,
+        -0.5,
+        timedelta(seconds=-5),
+        datetime(2020, 1, 1, tzinfo=timezone.utc),
+        float("nan"),
+        float("inf"),
+    ],
+)
+def test_encode_expiration_rejects_negative_or_non_finite(expiration):
+    # RabbitMQ requires a non-negative integer expiration; a negative
+    # value used to be sent as e.g. "-5000" and rejected by the broker.
+    with pytest.raises(ValueError, match="Invalid expiration value"):
+        Message(body=b"x", expiration=expiration).properties
+
+
+def test_encode_expiration_accepts_zero():
+    assert Message(body=b"x", expiration=0).properties.expiration == "0"
+    assert (
+        Message(body=b"x", expiration=timedelta(0)).properties.expiration == "0"
+    )

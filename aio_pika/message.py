@@ -1,3 +1,4 @@
+import math
 import warnings
 from datetime import datetime, timedelta, timezone
 from functools import singledispatch
@@ -29,6 +30,10 @@ log = get_logger(__name__)
 
 
 def to_milliseconds(seconds: Union[float, int]) -> int:
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(
+            "Invalid expiration value: %r (must be non-negative)" % (seconds,),
+        )
     return int(seconds * MILLISECONDS)
 
 
@@ -51,7 +56,7 @@ def encode_expiration_number(value: Union[int, float]) -> str:
 
 @encode_expiration.register(timedelta)
 def encode_expiration_timedelta(value: timedelta) -> str:
-    return str(int(value.total_seconds() * MILLISECONDS))
+    return str(to_milliseconds(value.total_seconds()))
 
 
 @encode_expiration.register(NoneType)
