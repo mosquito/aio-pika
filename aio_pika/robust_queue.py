@@ -82,7 +82,12 @@ class RobustQueue(Queue, AbstractRobustQueue):
             await self.bind(exchange, routing_key, **kwargs)
 
         for consumer_tag, kwargs in consumers:
-            await self.consume(consumer_tag=consumer_tag, **kwargs)
+            # A previous await may have let cancel() remove or replace
+            # this consumer. Don't write it back if cancelled mid-RPC either.
+            if self._consumers.get(consumer_tag) is kwargs:
+                await self.consume(
+                    consumer_tag=consumer_tag, robust=False, **kwargs
+                )
 
     async def _probe(self, channel: aiormq.abc.AbstractChannel) -> None:
         await channel.queue_declare(
