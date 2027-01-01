@@ -16,6 +16,7 @@ from typing import (
     Generic,
     Iterator,
     List,
+    Mapping,
     MutableSet,
     Optional,
     ParamSpec,
@@ -378,6 +379,11 @@ def weak_method_callback(
         return target(*args, **kwargs)
 
     return wrapper
+
+
+def _arguments_key(arguments: Mapping[str, Any] | None) -> str:
+    # Argument values may be unhashable, for example lists or dicts
+    return repr(sorted((arguments or {}).items()))
 
 
 def ensure_awaitable(
