@@ -346,18 +346,31 @@ async def test_create_task_async_callable(event_loop):
 
 
 @pytest.mark.filterwarnings("error::RuntimeWarning")
-async def test_create_task_async_callable_exception():
+async def test_create_task_async_callable_exception(caplog):
     error = ValueError("callback failed")
+    loop = asyncio.get_running_loop()
+    loop_errors: List[Any] = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(
+        lambda _, context: loop_errors.append(context),
+    )
 
     class Callback:
         async def __call__(self):
-            await asyncio.sleep(0)
             raise error
 
-    with pytest.raises(ValueError) as caught:
-        await create_task(Callback())
+    try:
+        with caplog.at_level(logging.DEBUG, logger="aio_pika.tools"):
+            with pytest.raises(ValueError) as caught:
+                await create_task(Callback())
 
-    assert caught.value is error
+        assert caught.value is error
+        assert [r.exc_info[1] for r in caplog.records if r.exc_info] == [
+            error,
+        ]
+        assert not loop_errors
+    finally:
+        loop.set_exception_handler(previous_handler)
 
 
 async def test_create_task_callable_class():
